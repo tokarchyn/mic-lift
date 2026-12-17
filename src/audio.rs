@@ -3,13 +3,17 @@ use crate::{
     dsp::Settings,
     stream::{self, Input, Output, Shared},
 };
+use rtrb::Consumer;
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
 use std::{
     ffi::c_void,
     ptr::NonNull,
     slice,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    },
 };
 
 fn frames(buffer: &AudioBuffer, channels: u32) -> Option<usize> {
@@ -24,7 +28,7 @@ fn frames(buffer: &AudioBuffer, channels: u32) -> Option<usize> {
 
 trait Callback: Send {
     const INPUT: bool;
-    fn shared(&self) -> &Shared;
+    fn bad_stream(&self) -> &AtomicBool;
     // The buffers must point to valid HAL memory for this callback, with
     // exclusive write access for each output plane.
     unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()>;
@@ -32,8 +36,8 @@ trait Callback: Send {
 
 impl Callback for Input {
     const INPUT: bool = true;
-    fn shared(&self) -> &Shared {
-        &self.shared
+    fn bad_stream(&self) -> &AtomicBool {
+        &self.shared.bad_stream
     }
     unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
         match buffers {
@@ -73,8 +77,8 @@ impl Callback for Input {
 
 impl Callback for Output {
     const INPUT: bool = false;
-    fn shared(&self) -> &Shared {
-        &self.shared
+    fn bad_stream(&self) -> &AtomicBool {
+        &self.shared.bad_stream
     }
     unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
         for b in buffers {
@@ -113,6 +117,48 @@ impl Callback for Output {
     }
 }
 
+#[derive(Default)]
+struct Playback {
+    clip: AtomicUsize,
+    finished: AtomicBool,
+    bad_stream: AtomicBool,
+}
+
+struct Speaker {
+    state: Arc<Playback>,
+    clips: Arc<Vec<Vec<f32>>>,
+    position: usize,
+}
+
+impl Callback for Speaker {
+    const INPUT: bool = false;
+    fn bad_stream(&self) -> &AtomicBool {
+        &self.state.bad_stream
+    }
+    unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
+        let chosen = self.state.clip.load(Relaxed);
+        let clip = self.clips.get(chosen).or(self.clips.last())?;
+        let mut played = 0;
+        for b in buffers {
+            let channels = b.mNumberChannels as usize;
+            if channels == 0 || b.mData.is_null() {
+                continue;
+            }
+            let n = frames(b, b.mNumberChannels)?;
+            let out = unsafe { slice::from_raw_parts_mut(b.mData.cast::<f32>(), n * channels) };
+            for (i, frame) in out.chunks_exact_mut(channels).enumerate() {
+                frame.fill(clip.get(self.position + i).copied().unwrap_or(0.0));
+            }
+            played = n;
+        }
+        self.position += played;
+        if self.position >= clip.len() {
+            self.state.finished.store(true, Relaxed);
+        }
+        Some(())
+    }
+}
+
 unsafe extern "C-unwind" fn callback<T: Callback>(
     _: u32,
     _: NonNull<AudioTimeStamp>,
@@ -132,7 +178,7 @@ unsafe extern "C-unwind" fn callback<T: Callback>(
             (*list).mNumberBuffers as usize,
         );
         if state.process(buffers).is_none() {
-            state.shared().bad_stream.store(true, Relaxed);
+            state.bad_stream().store(true, Relaxed);
         }
     }
     0
@@ -228,6 +274,80 @@ impl Pipe {
             return Err("No input frames. Reconnect the source microphone and check microphone access.");
         }
         Ok(())
+    }
+}
+
+pub struct Recorder {
+    _input: Registration<Input>,
+    shared: Arc<Shared>,
+    samples: Consumer<f32>,
+    idle: u32,
+}
+
+impl Recorder {
+    pub fn start(mic: u32, rate: f64) -> Result<Self, i32> {
+        let (input, samples) = stream::capture((rate * 4.0) as usize);
+        let shared = input.shared.clone();
+        Ok(Self {
+            _input: Registration::start(mic, input)?,
+            shared,
+            samples,
+            idle: 0,
+        })
+    }
+
+    pub fn take(&mut self) -> Result<Vec<f32>, &'static str> {
+        if self.shared.bad_stream.load(Relaxed) {
+            return Err("The source microphone’s format changed. Record the step again.");
+        }
+        if self.shared.received.swap(false, Relaxed) {
+            self.idle = 0;
+        } else {
+            self.idle += 1;
+        }
+        if self.idle > 45 {
+            return Err("No input from the source microphone. Check that it’s connected and on.");
+        }
+        let Ok(chunk) = self.samples.read_chunk(self.samples.slots()) else {
+            return Ok(vec![]);
+        };
+        let (first, second) = chunk.as_slices();
+        let samples = [first, second].concat();
+        chunk.commit_all();
+        Ok(samples)
+    }
+}
+
+pub struct Player {
+    _output: Registration<Speaker>,
+    state: Arc<Playback>,
+}
+
+impl Player {
+    pub fn start(device: u32, clips: Arc<Vec<Vec<f32>>>, clip: usize) -> Result<Self, i32> {
+        let state = Arc::new(Playback::default());
+        state.clip.store(clip, Relaxed);
+        let speaker = Speaker {
+            state: state.clone(),
+            clips,
+            position: 0,
+        };
+        Ok(Self {
+            _output: Registration::start(device, speaker)?,
+            state,
+        })
+    }
+
+    pub fn select(&self, clip: usize) {
+        self.state.clip.store(clip, Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.state.finished.load(Relaxed)
+    }
+
+    pub fn failed(&self) -> bool {
+        self.state.bad_stream.load(Relaxed)
     }
 }
 

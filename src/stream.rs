@@ -93,6 +93,19 @@ pub fn stream(
     )
 }
 
+pub fn capture(capacity: usize) -> (Input, Consumer<f32>) {
+    let (writer, reader) = RingBuffer::new(capacity);
+    (
+        Input {
+            shared: Arc::default(),
+            queue: writer,
+            #[cfg(test)]
+            overruns: 0,
+        },
+        reader,
+    )
+}
+
 impl Input {
     pub fn push(&mut self, a: f32) {
         let sample = if a.is_finite() { a } else { 0.0 };

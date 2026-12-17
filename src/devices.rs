@@ -200,6 +200,23 @@ fn mono_or_stereo_input_rate(id: u32) -> Option<f64> {
         .map(|f| f.mSampleRate)
 }
 
+pub fn input_rate(id: u32) -> Option<f64> {
+    mono_or_stereo_input_rate(id)
+}
+
+pub fn speakers() -> Result<(u32, f64), &'static str> {
+    let id = unsafe { property::<u32>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL) }
+        .filter(|&id| id != kAudioObjectUnknown)
+        .ok_or("Choose a sound output in System Settings to listen.")?;
+    if is_bus(id) {
+        return Err("Set Mac sound output to headphones or speakers to listen.");
+    }
+    float_format(id, kAudioObjectPropertyScopeOutput)
+        .map(|f| (id, f.mSampleRate))
+        .filter(|&(_, rate)| (8000.0..=192000.0).contains(&rate))
+        .ok_or("Mic Lift can’t play through this sound output. Choose another in System Settings.")
+}
+
 pub struct Route {
     pub mic: u32,
     pub mic_rate: f64,

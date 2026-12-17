@@ -1,8 +1,15 @@
 use crate::{App, dsp::Settings, stream::Levels};
-use objc2::{MainThreadOnly, rc::Retained, sel};
+use objc2::{
+    MainThreadOnly,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+    sel,
+};
 use objc2_app_kit::*;
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
-use std::cell::Cell;
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
+};
+use std::cell::{Cell, RefCell};
 
 type Label = Retained<NSTextField>;
 
@@ -13,6 +20,7 @@ const GOAL: &str = "VoiceTarget";
 const PEAK: &str = "PeakCeiling";
 const LOW_CUT: &str = "LowCut";
 const LIMITER: &str = "PeakLimiter";
+const KEYS: [&str; 7] = [MODE, BOOST, FLOOR, GOAL, PEAK, LOW_CUT, LIMITER];
 const SMART: isize = 0;
 
 fn stored(key: &str) -> Option<f64> {
@@ -27,18 +35,51 @@ fn store(key: &str, value: f64) {
     NSUserDefaults::standardUserDefaults().setDouble_forKey(value, &NSString::from_str(key));
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+fn profile_key(source: &str) -> Retained<NSString> {
+    NSString::from_str(&format!("Settings {source}"))
+}
+
+fn profile(source: &str) -> Option<Retained<NSDictionary<NSString, AnyObject>>> {
+    NSUserDefaults::standardUserDefaults().dictionaryForKey(&profile_key(source))
+}
+
+fn number(profile: &NSDictionary<NSString, AnyObject>, key: &str) -> Option<f64> {
+    let value = profile.objectForKey(&NSString::from_str(key))?;
+    value.downcast::<NSNumber>().ok().map(|n| n.doubleValue())
+}
+
+fn store_profile(source: &str, values: [f64; 7]) {
+    let keys = KEYS.map(NSString::from_str);
+    let numbers = values.map(NSNumber::new_f64);
+    let profile = NSDictionary::from_slices(
+        &keys.each_ref().map(|k| &**k),
+        &numbers.each_ref().map(|n| &**n),
+    );
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&profile), &profile_key(source))
+    };
+}
+
+fn forget_unassigned() {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    for key in KEYS {
+        defaults.removeObjectForKey(&NSString::from_str(key));
+    }
+}
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-const WIDTH: f64 = 504.;
-const HEIGHT: f64 = 541.;
+pub const WIDTH: f64 = 504.;
+pub const HEIGHT: f64 = 541.;
 
-fn accent() -> Retained<NSColor> {
+pub fn accent() -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(1., 0.38, 0.345, 1.)
 }
 
-fn secondary() -> Retained<NSColor> {
+pub fn secondary() -> Retained<NSColor> {
     NSColor::colorWithWhite_alpha(0.76, 1.)
 }
 
@@ -87,6 +128,8 @@ impl Slider {
 
 pub struct Panel {
     window: Retained<NSWindow>,
+    root: Retained<NSVisualEffectView>,
+    home: Retained<NSView>,
     status: Label,
     start: Retained<NSButton>,
     pub source: Retained<NSPopUpButton>,
@@ -102,10 +145,11 @@ pub struct Panel {
     limiter: Retained<NSSwitch>,
     activity: Label,
     settings: Cell<Settings>,
+    source_uid: RefCell<Option<String>>,
 }
 
 impl Panel {
-    pub fn new(app: &App) -> Self {
+    pub fn new(app: &App, source_uid: Option<String>) -> Self {
         let mtm = app.mtm();
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -123,6 +167,7 @@ impl Panel {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
+        window.setDelegate(Some(ProtocolObject::from_ref(app)));
         let name = crate::name();
         window.setTitle(&NSString::from_str(&name));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -133,11 +178,13 @@ impl Panel {
         );
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), bounds);
-        view.setMaterial(NSVisualEffectMaterial::HUDWindow);
-        view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        view.setState(NSVisualEffectState::Active);
-        window.setContentView(Some(&view));
+        let root = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), bounds);
+        root.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        root.setState(NSVisualEffectState::Active);
+        window.setContentView(Some(&root));
+        let view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+        root.addSubview(&view);
 
         // Place controls by row center, measured down from the top of the panel.
         let add = |item: &NSView, x, row, w, h| {
@@ -318,6 +365,30 @@ impl Panel {
         );
         mode.setToolTip_forSegment(Some(ns_string!("Apply the same boost to all sounds.")), 1);
         add(&mode, 323., 262., 161., 28.);
+        let configure = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                ns_string!("Help Configure…"),
+                Some(app),
+                Some(sel!(configure:)),
+                mtm,
+            )
+        };
+        configure.setBordered(false);
+        configure.setImage(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                ns_string!("wand.and.stars"),
+                None,
+            )
+            .as_deref(),
+        );
+        configure.setImagePosition(NSCellImagePosition::ImageLeft);
+        configure.setImageHugsTitle(true);
+        configure.setContentTintColor(Some(&accent()));
+        configure.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        configure.setToolTip(Some(ns_string!(
+            "Record a few short takes and compare Smart settings by ear."
+        )));
+        add(&configure, 170., 262., 145., 24.);
         let gain = slider("Max boost", "Boost in decibels", 297., 0., 60.);
         gain.control.setTrackFillColor(Some(&accent()));
         gain.value.setTextColor(Some(&accent()));
@@ -377,6 +448,8 @@ impl Panel {
         window.center();
         let panel = Self {
             window,
+            root,
+            home: view,
             status,
             start,
             source,
@@ -392,8 +465,9 @@ impl Panel {
             limiter,
             activity,
             settings: Cell::default(),
+            source_uid: RefCell::default(),
         };
-        panel.restore();
+        panel.load(source_uid);
         panel.clear();
         panel
     }
@@ -401,6 +475,21 @@ impl Panel {
     pub fn show(&self) {
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
+    }
+
+    pub fn root(&self) -> &NSView {
+        &self.root
+    }
+
+    pub fn show_home(&self, visible: bool) {
+        self.home.setHidden(!visible);
+    }
+
+    pub fn use_tuned(&self, boost: f32, floor: f32) {
+        self.mode.setSelectedSegment(SMART);
+        self.gain.control.setDoubleValue(boost.into());
+        self.floor.control.setDoubleValue(floor.into());
+        self.adjust();
     }
 
     pub fn show_source(&self, title: &str) {
@@ -413,8 +502,28 @@ impl Panel {
         self.show_controls(|_| None);
     }
 
-    fn restore(&self) {
-        self.show_controls(stored);
+    pub fn use_source(&self, uid: Option<String>) -> bool {
+        if uid.is_none() || *self.source_uid.borrow() == uid {
+            return false;
+        }
+        self.load(uid);
+        true
+    }
+
+    fn load(&self, uid: Option<String>) {
+        let saved = uid.as_deref().and_then(profile);
+        let unassigned = KEYS.iter().any(|key| stored(key).is_some());
+        let adopting = uid.is_some() && saved.is_none() && unassigned;
+        let unknown = uid.is_none();
+        self.source_uid.replace(uid);
+        match saved {
+            Some(profile) => self.show_controls(|key| number(&profile, key)),
+            None if adopting || unknown => self.show_controls(stored),
+            None => self.show_controls(|_| None),
+        }
+        if adopting {
+            forget_unassigned();
+        }
     }
 
     fn show_controls(&self, saved: impl Fn(&str) -> Option<f64>) {
@@ -440,13 +549,23 @@ impl Panel {
     }
 
     fn save(&self) {
-        store(MODE, self.mode.selectedSegment() as f64);
-        store(BOOST, self.gain.control.doubleValue());
-        store(FLOOR, self.floor.control.doubleValue());
-        store(GOAL, self.goal.control.doubleValue());
-        store(PEAK, self.peak.control.doubleValue());
-        store(LOW_CUT, self.low_cut.state() as f64);
-        store(LIMITER, self.limiter.state() as f64);
+        let values = [
+            self.mode.selectedSegment() as f64,
+            self.gain.control.doubleValue(),
+            self.floor.control.doubleValue(),
+            self.goal.control.doubleValue(),
+            self.peak.control.doubleValue(),
+            self.low_cut.state() as f64,
+            self.limiter.state() as f64,
+        ];
+        match self.source_uid.borrow().as_deref() {
+            Some(source) => store_profile(source, values),
+            None => {
+                for (key, value) in KEYS.into_iter().zip(values) {
+                    store(key, value);
+                }
+            }
+        }
     }
 
     pub fn settings(&self) -> Settings {
