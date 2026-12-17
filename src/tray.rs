@@ -6,7 +6,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::*;
-use objc2_foundation::{NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{NSString, ns_string};
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 
 pub struct Tray {
@@ -15,11 +15,6 @@ pub struct Tray {
     toggle: Retained<NSMenuItem>,
     pub microphones: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
-    automatic: Retained<NSMenuItem>,
-}
-
-pub fn auto_audio() -> bool {
-    NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("StartAudioOnLaunch"))
 }
 
 impl Tray {
@@ -55,7 +50,6 @@ impl Tray {
         add("Mac Microphone", None).setSubmenu(Some(&microphones));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login = add("Open at Login", Some(sel!(login:)));
-        let automatic = add("Start Audio on Launch", Some(sel!(automatic:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add(&format!("Quit {name}"), Some(sel!(quit:))).setKeyEquivalent(ns_string!("q"));
         item.setMenu(Some(&menu));
@@ -65,7 +59,6 @@ impl Tray {
             toggle,
             microphones,
             login,
-            automatic,
         }
     }
 
@@ -104,7 +97,6 @@ impl Tray {
         } else {
             ns_string!("Open at Login")
         });
-        self.automatic.setState(auto_audio().into());
     }
 
     pub fn toggle_login(&self) {
@@ -126,12 +118,6 @@ impl Tray {
         } else if let Err(error) = result {
             NSAlert::alertWithError(&error, self.login.mtm()).runModal();
         }
-        self.refresh_preferences();
-    }
-
-    pub fn toggle_auto_audio(&self) {
-        NSUserDefaults::standardUserDefaults()
-            .setBool_forKey(!auto_audio(), ns_string!("StartAudioOnLaunch"));
         self.refresh_preferences();
     }
 }

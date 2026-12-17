@@ -79,21 +79,20 @@ choice. Pick **BlackHole 2ch** to send the boosted mic to every app that
 uses the Mac microphone. Both lists update when you connect a device or
 change the input elsewhere.
 
-## Startup options
+## Startup and saved state
 
-The menu has two independent options, both off by default.
+**Open at Login** in the menu uses the [macOS login item service](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp)
+to launch Mic Lift when you sign in. If the menu says **Approve Open at Login…**,
+click it and allow Mic Lift in System Settings.
 
-- **Open at Login** uses the [macOS login item service](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp)
-  to launch Mic Lift when you sign in. If the menu says **Approve Open at Login…**,
-  click it and allow Mic Lift in System Settings.
-- **Start Audio on Launch** starts the microphone whenever Mic Lift opens.
-  When startup succeeds, the controls stay hidden. If the receiver or
-  BlackHole is unavailable, the window shows the issue. Correct it and
-  press **Start**.
+Mic Lift remembers whether audio was on. If audio was live when Mic Lift
+quit, it starts again the next time Mic Lift opens and the controls stay
+hidden. If the receiver or BlackHole is unavailable, the window shows the
+issue. Correct it and press **Start**. **Stop Audio** keeps the mic off
+next time. An error, such as the receiver disconnecting, doesn’t count as
+Stop, so Mic Lift tries again at the next launch.
 
-Enable both to start boosting at login. **Stop Audio** ends capture for
-the current session. Turn off **Start Audio on Launch** to keep the mic
-off next time.
+Leave audio on and turn on **Open at Login** to start boosting at login.
 
 ## Tuning the voice
 
@@ -115,8 +114,8 @@ off next time.
   (default −2). When unchecked, a 0 dBFS overload guard remains.
   If reduction is constant, lower the gain or voice target.
 
-**Reset** restores the audio defaults. Audio controls last for this session.
-The two startup options persist across launches.
+**Reset** restores the audio defaults. Mic Lift remembers the audio
+controls across launches.
 The Wireless GO receiver’s 3.5 mm output gain does not affect USB.
 If using transmitter GainAssist, compare Manual and Smart before adding
 more automatic processing.

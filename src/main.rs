@@ -18,7 +18,7 @@ use objc2_app_kit::*;
 use objc2_av_foundation::{AVAuthorizationStatus as Permission, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_foundation::{
     MainThreadMarker, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer, ns_string,
+    NSRunLoopCommonModes, NSString, NSTimer, NSUserDefaults, ns_string,
 };
 use panel::Panel;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -49,7 +49,7 @@ define_class!(
             self.show_microphones();
             let app = self.retain();
             devices::watch_microphones(move || app.show_microphones());
-            if tray::auto_audio() {
+            if audio_was_on() {
                 self.begin();
             } else {
                 let message = Route::locate().err()
@@ -88,9 +88,6 @@ define_class!(
         #[unsafe(method(login:))]
         fn login(&self, _: &AnyObject) { self.tray().toggle_login(); }
 
-        #[unsafe(method(automatic:))]
-        fn automatic(&self, _: &AnyObject) { self.tray().toggle_auto_audio(); }
-
         #[unsafe(method(microphone:))]
         fn microphone(&self, item: &NSMenuItem) {
             if let Err(code) = devices::set_system_microphone(item.tag() as u32) {
@@ -117,8 +114,10 @@ define_class!(
         #[unsafe(method(toggle:))]
         fn toggle(&self, _: &AnyObject) {
             if self.ivars().pipe.borrow().is_some() {
+                remember_audio(false);
                 self.halt("Stopped  ·  No audio captured");
             } else if !self.ivars().requesting.get() {
+                remember_audio(true);
                 self.begin();
             }
         }
@@ -153,6 +152,14 @@ pub fn is_dev() -> bool {
     NSBundle::mainBundle()
         .bundleIdentifier()
         .is_some_and(|id| id.to_string().ends_with(".dev"))
+}
+
+fn audio_was_on() -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("AudioOn"))
+}
+
+fn remember_audio(on: bool) {
+    NSUserDefaults::standardUserDefaults().setBool_forKey(on, ns_string!("AudioOn"));
 }
 
 fn permission() -> Permission {

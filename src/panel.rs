@@ -1,10 +1,29 @@
 use crate::{App, dsp::Settings, stream::Levels};
 use objc2::{MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::*;
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
 use std::cell::Cell;
 
 type Label = Retained<NSTextField>;
+
+const MODE: &str = "Mode";
+const BOOST: &str = "Boost";
+const FLOOR: &str = "QuietFloor";
+const GOAL: &str = "VoiceTarget";
+const PEAK: &str = "PeakCeiling";
+const LOW_CUT: &str = "LowCut";
+const LIMITER: &str = "PeakLimiter";
+const SMART: isize = 0;
+
+fn stored(key: &str) -> Option<f64> {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(key);
+    defaults.objectForKey(&key).map(|_| defaults.doubleForKey(&key))
+}
+
+fn store(key: &str, value: f64) {
+    NSUserDefaults::standardUserDefaults().setDouble_forKey(value, &NSString::from_str(key));
+}
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -291,7 +310,7 @@ impl Panel {
             limit,
             settings: Cell::default(),
         };
-        panel.reset();
+        panel.restore();
         panel.clear();
         panel
     }
@@ -302,15 +321,36 @@ impl Panel {
     }
 
     pub fn reset(&self) {
+        self.show_controls(|_| None);
+    }
+
+    fn restore(&self) {
+        self.show_controls(stored);
+    }
+
+    fn show_controls(&self, saved: impl Fn(&str) -> Option<f64>) {
         let s = Settings::default();
-        self.mode.setSelectedSegment(0);
-        self.gain.control.setDoubleValue(s.boost().into());
-        self.floor.control.setDoubleValue(s.floor.into());
-        self.goal.control.setDoubleValue(s.goal.into());
-        self.peak.control.setDoubleValue(s.peak.into());
-        self.low_cut.setState(0);
-        self.limiter.setState(1);
+        let value = |key, default: f64| saved(key).unwrap_or(default);
+        let mode = value(MODE, SMART as f64) as isize;
+        self.settings.set(Settings { smart: mode == SMART, ..self.settings() });
+        self.mode.setSelectedSegment(mode);
+        self.gain.control.setDoubleValue(value(BOOST, s.boost().into()));
+        self.floor.control.setDoubleValue(value(FLOOR, s.floor.into()));
+        self.goal.control.setDoubleValue(value(GOAL, s.goal.into()));
+        self.peak.control.setDoubleValue(value(PEAK, s.peak.into()));
+        self.low_cut.setState(value(LOW_CUT, 0.) as isize);
+        self.limiter.setState(value(LIMITER, 1.) as isize);
         self.adjust();
+    }
+
+    fn save(&self) {
+        store(MODE, self.mode.selectedSegment() as f64);
+        store(BOOST, self.gain.control.doubleValue());
+        store(FLOOR, self.floor.control.doubleValue());
+        store(GOAL, self.goal.control.doubleValue());
+        store(PEAK, self.peak.control.doubleValue());
+        store(LOW_CUT, self.low_cut.state() as f64);
+        store(LIMITER, self.limiter.state() as f64);
     }
 
     pub fn settings(&self) -> Settings {
@@ -321,7 +361,7 @@ impl Panel {
         let mut s = self.settings();
         s.boost_tenths = (self.gain.control.doubleValue() * 10.).round() as u16;
         let old_boost = s.boost_tenths;
-        s.switch_mode(self.mode.selectedSegment() == 0);
+        s.switch_mode(self.mode.selectedSegment() == SMART);
         if old_boost != s.boost_tenths {
             self.gain.control.setDoubleValue(s.boost().into());
         }
@@ -362,6 +402,7 @@ impl Panel {
             NSColor::secondaryLabelColor()
         };
         self.tip.setTextColor(Some(&color));
+        self.save();
     }
 
     pub fn clear(&self) {
