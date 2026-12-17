@@ -11,7 +11,7 @@ use devices::{Microphone, Route};
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::{AnyObject, Bool, ProtocolObject},
+    runtime::{AnyObject, Bool, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::*;
@@ -52,9 +52,7 @@ define_class!(
             if audio_was_on() {
                 self.begin();
             } else {
-                let message = Route::locate().err()
-                    .unwrap_or("Ready   ·   Press Start to enable the microphone");
-                self.status(message);
+                self.status(ready_or_issue());
                 self.panel().show();
             }
         }
@@ -99,6 +97,22 @@ define_class!(
             self.show_microphones();
         }
 
+        #[unsafe(method(source:))]
+        fn source(&self, item: &NSMenuItem) {
+            let id = item.tag() as u32;
+            if let (Some(uid), Some(title)) = (devices::uid(id), devices::title(id)) {
+                remember_source(&uid, &title);
+            }
+            self.show_microphones();
+            let live = self.ivars().pipe.borrow().as_ref().map(|pipe| pipe.route.mic);
+            if live.is_some_and(|mic| mic != id) {
+                self.ivars().pipe.take();
+                self.begin();
+            } else if live.is_none() && !self.ivars().requesting.get() {
+                self.status(ready_or_issue());
+            }
+        }
+
         #[unsafe(method(reset:))]
         fn reset(&self, _: &AnyObject) {
             self.panel().reset();
@@ -115,7 +129,7 @@ define_class!(
         fn toggle(&self, _: &AnyObject) {
             if self.ivars().pipe.borrow().is_some() {
                 remember_audio(false);
-                self.halt("Stopped  ·  No audio captured");
+                self.halt("Stopped");
             } else if !self.ivars().requesting.get() {
                 remember_audio(true);
                 self.begin();
@@ -148,6 +162,14 @@ pub fn name() -> String {
         .map_or_else(|| "Mic Lift".into(), |name| name.to_string())
 }
 
+fn wave_icon() -> Option<Retained<NSImage>> {
+    use objc2::AnyThread;
+    let data = objc2_foundation::NSData::with_bytes(include_bytes!("../assets/Wave.svg"));
+    let icon = NSImage::initWithData(NSImage::alloc(), &data)?;
+    icon.setTemplate(true);
+    Some(icon)
+}
+
 pub fn is_dev() -> bool {
     NSBundle::mainBundle()
         .bundleIdentifier()
@@ -160,6 +182,37 @@ fn audio_was_on() -> bool {
 
 fn remember_audio(on: bool) {
     NSUserDefaults::standardUserDefaults().setBool_forKey(on, ns_string!("AudioOn"));
+}
+
+fn chosen_source() -> Option<String> {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(ns_string!("SourceMicrophone"))
+        .map(|uid| uid.to_string())
+}
+
+fn chosen_source_name() -> Option<String> {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(ns_string!("SourceMicrophoneName"))
+        .map(|name| name.to_string())
+}
+
+fn remember_source(uid: &str, title: &str) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    for (key, value) in [
+        (ns_string!("SourceMicrophone"), uid),
+        (ns_string!("SourceMicrophoneName"), title),
+    ] {
+        let value = NSString::from_str(value);
+        unsafe { defaults.setObject_forKey(Some(&value), key) };
+    }
+}
+
+fn locate_route() -> Result<Route, &'static str> {
+    Route::locate(chosen_source().as_deref())
+}
+
+fn ready_or_issue() -> &'static str {
+    locate_route().err().unwrap_or("Ready")
 }
 
 fn permission() -> Permission {
@@ -177,10 +230,49 @@ impl App {
     fn show_microphones(&self) {
         let microphones = devices::microphones();
         let current = devices::system_microphone();
-        self.list_microphones(&self.tray().microphones, &microphones, current);
-        let popup = &self.panel().microphone;
+        let (menu, popup) = (&self.tray().microphones, &self.panel().microphone);
+        self.show_picker(menu, popup, &microphones, current, sel!(microphone:));
+
+        let sources = devices::sources();
+        let chosen = chosen_source();
+        let source = devices::source(chosen.as_deref());
+        let (menu, popup) = (&self.tray().sources, &self.panel().source);
+        self.show_picker(menu, popup, &sources, source, sel!(source:));
+        let title = source
+            .and_then(devices::title)
+            .or_else(|| chosen.and_then(|_| chosen_source_name()));
+        if source.is_none()
+            && let Some(title) = &title
+        {
+            let missing = NSString::from_str(&format!("{title} (not connected)"));
+            for menu in [Some(menu.clone()), popup.menu()].into_iter().flatten() {
+                let item = unsafe {
+                    menu.insertItemWithTitle_action_keyEquivalent_atIndex(
+                        &missing,
+                        None,
+                        ns_string!(""),
+                        0,
+                    )
+                };
+                item.setEnabled(false);
+                item.setState(NSControlStateValueOn);
+            }
+            popup.selectItemAtIndex(0);
+        }
+        self.panel().show_source(title.as_deref().unwrap_or("Source"));
+    }
+
+    fn show_picker(
+        &self,
+        menu: &NSMenu,
+        popup: &NSPopUpButton,
+        microphones: &[Microphone],
+        current: Option<u32>,
+        action: Sel,
+    ) {
+        self.list_microphones(menu, microphones, current, action);
         if let Some(menu) = popup.menu() {
-            self.list_microphones(&menu, &microphones, current);
+            self.list_microphones(&menu, microphones, current, action);
         }
         if !current.is_some_and(|id| popup.selectItemWithTag(id as isize)) {
             popup.selectItemAtIndex(if microphones.is_empty() { 0 } else { -1 });
@@ -188,7 +280,13 @@ impl App {
         popup.setEnabled(!microphones.is_empty());
     }
 
-    fn list_microphones(&self, menu: &NSMenu, microphones: &[Microphone], current: Option<u32>) {
+    fn list_microphones(
+        &self,
+        menu: &NSMenu,
+        microphones: &[Microphone],
+        current: Option<u32>,
+        action: Sel,
+    ) {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
         let add = |title: &str, action| unsafe {
@@ -199,7 +297,7 @@ impl App {
             )
         };
         for microphone in microphones {
-            let item = add(&microphone.title, Some(sel!(microphone:)));
+            let item = add(&microphone.title, Some(action));
             unsafe { item.setTarget(Some(self)) };
             item.setTag(microphone.id as isize);
             item.setState((current == Some(microphone.id)).into());
@@ -238,13 +336,7 @@ impl App {
             timer.invalidate();
         }
         let text = NSString::from_str(message);
-        self.panel().status.setStringValue(&text);
-        self.panel().start.setEnabled(!pending);
-        self.panel().start.setTitle(if live {
-            ns_string!("Stop")
-        } else {
-            ns_string!("Start")
-        });
+        self.panel().set_status(&text, live, pending);
         self.tray().update(&text, live, pending);
     }
 
@@ -255,7 +347,7 @@ impl App {
     }
 
     fn begin(&self) {
-        let route = match Route::locate() {
+        let route = match locate_route() {
             Ok(route) => route,
             Err(issue) => {
                 self.status(issue);
@@ -273,7 +365,7 @@ impl App {
                     }
                     Err(code) => {
                         self.status(&format!(
-                            "Audio error {code}. Check mic access and reconnect the receiver."
+                            "Audio error {code}. Check mic access and reconnect the source microphone."
                         ));
                         self.panel().show();
                     }
@@ -307,9 +399,10 @@ fn main() {
             .nth(1)
             .is_some_and(|arg| arg == "--check")
         {
-            match Route::locate() {
-                Ok(_) => println!(
-                    "BlackHole 2ch: Wireless GO RX and BlackHole stereo audio formats ready."
+            match locate_route() {
+                Ok(route) => println!(
+                    "BlackHole 2ch: {} and BlackHole audio formats ready.",
+                    devices::title(route.mic).unwrap_or_default()
                 ),
                 Err(issue) => {
                     println!("BlackHole 2ch: {issue}");

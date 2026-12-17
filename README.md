@@ -1,7 +1,7 @@
 # Mic Lift 1.4
 
-Mic Lift boosts a RØDE Wireless GO RX microphone and sends the same mono
-signal to both channels of BlackHole 2ch. Audio stays on the Mac.
+Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
+and sends the same mono signal to both channels of BlackHole 2ch. Audio stays on the Mac.
 Mic Lift does not record it. It changes the Mac’s default microphone
 only when you pick one.
 
@@ -23,7 +23,8 @@ certificate, so microphone access survives rebuilds. Set
 signature. Without a certificate the build signs ad hoc, and macOS may
 ask for microphone access again after each build.
 The tests generate samples in memory to check gain, peak limiting, clock
-drift and stereo buffer layouts at 48 and 44.1 kHz. They need no audio
+drift, stereo buffer layouts at 48 and 44.1 kHz, and sources at other
+sample rates. They need no audio
 devices or microphone access.
 
 To check connected devices and formats without starting audio, run
@@ -48,8 +49,8 @@ only one runs at a time.
    output on speakers or headphones. Other audio sent to BlackHole will
    mix with the microphone.
 2. Connect the RX over USB and power on the receiver and transmitter.
-   For one microphone, use Merged mode. The RX needs 48 kHz stereo.
-   BlackHole 2ch supports 48 or 44.1 kHz in Mic Lift.
+   For one microphone, use Merged mode. BlackHole 2ch supports 48 or
+   44.1 kHz in Mic Lift.
 3. Run `./install.sh`. It quits any earlier copy of Mic Lift, installs
    `/Applications/Mic Lift.app` and opens it. Click **Start** and allow
    microphone access.
@@ -64,10 +65,22 @@ only one runs at a time.
 ## Menu bar
 
 Closing the window keeps Mic Lift running, including any live audio.
-Click the microphone in the menu bar to see the current status, start or
-stop audio, show the controls again, switch the Mac microphone, or quit.
-A filled microphone means audio is live. A slashed microphone means
+Click the menu bar icon to see the current status, start or
+stop audio, show the controls again, switch the source or Mac microphone,
+or quit.
+A waveform means audio is live. A slashed microphone means
 capture is off.
+
+## Source microphone
+
+**Source microphone** in the window and **Source Microphone** in the menu
+bar choose the microphone Mic Lift listens to. Until you choose one,
+Mic Lift uses a connected Wireless GO RX. Any mono or stereo input works
+at its own sample rate. Stereo sources are mixed to mono. BlackHole 2ch
+is left out of the list because it carries Mic Lift’s own output.
+Switching while audio is live restarts it on the new source. Mic Lift
+remembers the choice. If that microphone is disconnected, it appears as
+**not connected** until you reconnect it or choose another.
 
 ## Mac microphone
 
@@ -87,9 +100,9 @@ click it and allow Mic Lift in System Settings.
 
 Mic Lift remembers whether audio was on. If audio was live when Mic Lift
 quit, it starts again the next time Mic Lift opens and the controls stay
-hidden. If the receiver or BlackHole is unavailable, the window shows the
-issue. Correct it and press **Start**. **Stop Audio** keeps the mic off
-next time. An error, such as the receiver disconnecting, doesn’t count as
+hidden. If the source microphone or BlackHole is unavailable, the window
+shows the issue. Correct it and press **Start**. **Stop Audio** keeps the
+mic off next time. An error, such as the source disconnecting, doesn’t count as
 Stop, so Mic Lift tries again at the next launch.
 
 Leave audio on and turn on **Open at Login** to start boosting at login.
@@ -111,7 +124,7 @@ Leave audio on and turn on **Open at Login** to start boosting at login.
 - **75 Hz low cut** reduces rumble. Leave it off if the transmitter
   already filters bass.
 - **Peak limiter** sets the final sample ceiling from −12 to −1 dBFS
-  (default −2). When unchecked, a 0 dBFS overload guard remains.
+  (default −2). When off, a 0 dBFS overload guard remains.
   If reduction is constant, lower the gain or voice target.
 
 **Reset** restores the audio defaults. Mic Lift remembers the audio

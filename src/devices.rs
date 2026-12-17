@@ -76,15 +76,34 @@ fn devices() -> Vec<u32> {
     ids
 }
 
-fn title(id: u32) -> Option<String> {
+fn text(id: u32, key: u32) -> Option<String> {
     // HAL returns a retained CFString, toll-free bridged to NSString.
-    let raw = unsafe { property::<*mut NSString>(id, kAudioObjectPropertyName, GLOBAL)? };
+    let raw = unsafe { property::<*mut NSString>(id, key, GLOBAL)? };
     let value = unsafe { Retained::from_raw(raw)? };
     Some(value.to_string().trim().to_owned())
 }
 
+pub fn title(id: u32) -> Option<String> {
+    text(id, kAudioObjectPropertyName)
+}
+
+pub fn uid(id: u32) -> Option<String> {
+    text(id, kAudioDevicePropertyDeviceUID)
+}
+
 fn name(id: u32) -> Option<String> {
     Some(title(id)?.to_lowercase().replace('ø', "o"))
+}
+
+fn is_bus(id: u32) -> bool {
+    name(id).as_deref() == Some("blackhole 2ch")
+}
+
+fn is_wireless_go(id: u32) -> bool {
+    matches!(
+        name(id).as_deref(),
+        Some("wireless go rx" | "rode wireless go rx" | "wireless go iii rx")
+    )
 }
 
 pub struct Microphone {
@@ -105,6 +124,20 @@ pub fn microphones() -> Vec<Microphone> {
         .collect();
     list.sort_by_cached_key(|mic| mic.title.to_lowercase());
     list
+}
+
+pub fn sources() -> Vec<Microphone> {
+    let mut list = microphones();
+    list.retain(|mic| !is_bus(mic.id));
+    list
+}
+
+pub fn source(chosen: Option<&str>) -> Option<u32> {
+    let mut ids = devices().into_iter().filter(|&id| !is_bus(id));
+    match chosen {
+        Some(chosen) => ids.find(|&id| uid(id).as_deref() == Some(chosen)),
+        None => ids.find(|&id| is_wireless_go(id)),
+    }
 }
 
 pub fn system_microphone() -> Option<u32> {
@@ -143,47 +176,59 @@ pub fn watch_microphones(changed: impl Fn() + 'static) {
     }
 }
 
-fn stereo(id: u32, scope: u32, rate: f64) -> bool {
+fn float_format(id: u32, scope: u32) -> Option<AudioStreamBasicDescription> {
     #[allow(deprecated)]
     let format = unsafe {
         property::<AudioStreamBasicDescription>(id, kAudioDevicePropertyStreamFormat, scope)
     };
-    format.is_some_and(|f| {
+    format.filter(|f| {
         f.mFormatID == kAudioFormatLinearPCM
             && f.mBitsPerChannel == 32
             && f.mFormatFlags & kAudioFormatFlagIsFloat != 0
-            && f.mSampleRate == rate
-            && f.mChannelsPerFrame == 2
     })
+}
+
+fn stereo(id: u32, scope: u32, rate: f64) -> bool {
+    float_format(id, scope).is_some_and(|f| f.mSampleRate == rate && f.mChannelsPerFrame == 2)
+}
+
+fn mono_or_stereo_input_rate(id: u32) -> Option<f64> {
+    float_format(id, kAudioObjectPropertyScopeInput)
+        .filter(|f| {
+            matches!(f.mChannelsPerFrame, 1 | 2) && (8000.0..=192000.0).contains(&f.mSampleRate)
+        })
+        .map(|f| f.mSampleRate)
 }
 
 pub struct Route {
     pub mic: u32,
+    pub mic_rate: f64,
     pub bus: u32,
     pub rate: f64,
 }
 
 impl Route {
-    pub fn locate() -> Result<Self, &'static str> {
-        let (mut mic, mut bus) = (None, None);
-        for id in devices() {
-            match name(id).as_deref() {
-                Some("wireless go rx" | "rode wireless go rx" | "wireless go iii rx") => {
-                    mic.get_or_insert(id);
-                }
-                Some("blackhole 2ch") => {
-                    bus.get_or_insert(id);
-                }
-                _ => {}
-            }
-        }
-        let mic = mic.ok_or("Connect Wireless GO RX to your Mac and turn it on.")?;
-        let bus =
-            bus.ok_or("BlackHole 2ch unavailable. Check installation and restart the Mac.")?;
+    pub fn locate(chosen: Option<&str>) -> Result<Self, &'static str> {
+        let mic = source(chosen).ok_or(if chosen.is_some() {
+            "Source microphone disconnected. Reconnect it or choose another."
+        } else {
+            "Choose a source microphone."
+        })?;
+        let bus = devices()
+            .into_iter()
+            .find(|&id| is_bus(id))
+            .ok_or("BlackHole 2ch unavailable. Check installation and restart the Mac.")?;
         let rate = unsafe { property::<f64>(bus, kAudioDevicePropertyNominalSampleRate, GLOBAL) }
             .filter(|&r| r == 48000.0 || r == 44100.0)
             .ok_or("Set BlackHole 2ch to 48 or 44.1 kHz in Audio MIDI Setup.")?;
-        let route = Self { mic, bus, rate };
+        let mic_rate = mono_or_stereo_input_rate(mic)
+            .ok_or("Set the source microphone to mono or stereo in Audio MIDI Setup.")?;
+        let route = Self {
+            mic,
+            mic_rate,
+            bus,
+            rate,
+        };
         route.check()?;
         Ok(route)
     }
@@ -203,11 +248,13 @@ impl Route {
         if !alive(self.mic) || !alive(self.bus) {
             return Err("Audio device disconnected. Check routing, then press Start.");
         }
-        if !stereo(self.mic, kAudioObjectPropertyScopeInput, 48000.0)
-            || !stereo(self.bus, kAudioObjectPropertyScopeInput, self.rate)
+        if mono_or_stereo_input_rate(self.mic) != Some(self.mic_rate) {
+            return Err("Source microphone format changed. Press Start to continue.");
+        }
+        if !stereo(self.bus, kAudioObjectPropertyScopeInput, self.rate)
             || !stereo(self.bus, kAudioObjectPropertyScopeOutput, self.rate)
         {
-            return Err("Check stereo formats in Audio MIDI Setup. The RX needs 48 kHz.");
+            return Err("Set BlackHole 2ch to stereo in Audio MIDI Setup.");
         }
         Ok(())
     }

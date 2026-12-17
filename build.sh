@@ -15,7 +15,8 @@ identity=${MIC_LIFT_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --locked
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp assets/MicLift.icns "$bundle/Contents/Resources/"
 plist="$bundle/Contents/Info.plist"
 cp Info.plist "$plist"
 if [ "${1:-}" = dev ]; then

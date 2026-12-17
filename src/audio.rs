@@ -197,7 +197,7 @@ pub struct Pipe {
 
 impl Pipe {
     pub fn start(route: Route, settings: Settings) -> Result<Self, i32> {
-        let (input, output) = stream::stream(settings, route.rate, route.fill());
+        let (input, output) = stream::stream(settings, route.mic_rate, route.rate, route.fill());
         let shared = input.shared.clone();
         let receiver = Registration::start(route.mic, input)?;
         let sender = Registration::start(route.bus, output)?;
@@ -225,7 +225,7 @@ impl Pipe {
             self.idle += 1;
         }
         if self.idle > 45 {
-            return Err("No input frames. Reconnect the RX and check microphone access.");
+            return Err("No input frames. Reconnect the source microphone and check microphone access.");
         }
         Ok(())
     }

@@ -6,6 +6,8 @@
 	<string>Mic Lift</string>
 	<key>CFBundleExecutable</key>
 	<string>MicLift</string>
+	<key>CFBundleIconFile</key>
+	<string>MicLift.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.miclift.wirelessgo</string>
 	<key>CFBundleName</key>

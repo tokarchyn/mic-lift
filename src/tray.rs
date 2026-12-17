@@ -13,6 +13,7 @@ pub struct Tray {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
     toggle: Retained<NSMenuItem>,
+    pub sources: Retained<NSMenu>,
     pub microphones: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
 }
@@ -31,32 +32,46 @@ impl Tray {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(app)));
-        let add = |title: &str, action: Option<Sel>| unsafe {
+        let add = |title: &str, action: Option<Sel>, symbol: &NSString| unsafe {
             let item = menu.addItemWithTitle_action_keyEquivalent(
                 &NSString::from_str(title),
                 action,
                 ns_string!(""),
             );
             item.setTarget(Some(app));
+            item.setImage(
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None)
+                    .as_deref(),
+            );
             item
         };
-        let status = add(&name, None);
+        let status = add(&name, None, ns_string!("waveform"));
         status.setEnabled(false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let toggle = add("Start Audio", Some(sel!(toggle:)));
-        add(&format!("Show {name}"), Some(sel!(show:)));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let toggle = add("Start Audio", Some(sel!(toggle:)), ns_string!("play.fill"));
+        add(
+            &format!("Show {name}"),
+            Some(sel!(show:)),
+            ns_string!("slider.horizontal.3"),
+        );
+        let sources = NSMenu::new(mtm);
+        add("Source Microphone", None, ns_string!("waveform.and.mic")).setSubmenu(Some(&sources));
         let microphones = NSMenu::new(mtm);
-        add("Mac Microphone", None).setSubmenu(Some(&microphones));
+        add("Mac Microphone", None, ns_string!("mic")).setSubmenu(Some(&microphones));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let login = add("Open at Login", Some(sel!(login:)));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(&format!("Quit {name}"), Some(sel!(quit:))).setKeyEquivalent(ns_string!("q"));
+        let login = add("Open at Login", Some(sel!(login:)), ns_string!("power"));
+        add(
+            &format!("Quit {name}"),
+            Some(sel!(quit:)),
+            ns_string!("xmark.circle"),
+        )
+        .setKeyEquivalent(ns_string!("q"));
         item.setMenu(Some(&menu));
         Self {
             item,
             status,
             toggle,
+            sources,
             microphones,
             login,
         }
@@ -70,17 +85,27 @@ impl Tray {
             ns_string!("Start Audio")
         });
         self.toggle.setEnabled(!pending);
+        let action = if live {
+            ns_string!("stop.fill")
+        } else {
+            ns_string!("play.fill")
+        };
+        self.toggle.setImage(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(action, None).as_deref(),
+        );
         if let Some(button) = self.item.button(self.toggle.mtm()) {
-            let symbol = if live {
-                ns_string!("mic.fill")
-            } else {
-                ns_string!("mic.slash")
-            };
             let name = NSString::from_str(&crate::name());
-            if let Some(icon) =
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, Some(&name))
-            {
+            let image = if live {
+                crate::wave_icon()
+            } else {
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    ns_string!("mic.slash"),
+                    Some(&name),
+                )
+            };
+            if let Some(icon) = image {
                 icon.setTemplate(true);
+                icon.setAccessibilityDescription(Some(&name));
                 button.setImage(Some(&icon));
             } else {
                 button.setTitle(&name);

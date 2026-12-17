@@ -58,6 +58,7 @@ fn independent_device_clocks() {
                 ..Settings::default()
             },
             48000.0,
+            48000.0,
             1024,
         );
         let mut phase = 0.0;
@@ -185,6 +186,7 @@ fn stereo_io() {
                         goal: -12,
                         ..Settings::default()
                     },
+                    48000.0,
                     rate,
                     768,
                 );
@@ -240,7 +242,7 @@ fn planes(samples: &mut [f32], planar: bool) -> Vec<AudioBuffer> {
 
 #[test]
 fn unexpected_output_is_silenced() {
-    let (_, mut output) = stream::stream(Settings::default(), 48000., 768);
+    let (_, mut output) = stream::stream(Settings::default(), 48000., 48000., 768);
     let mut mono = [1.0; 256];
     assert!(unsafe { output.process(&[buffer(&mut mono, 1)]) }.is_none());
     assert_eq!(mono, [0.0; 256]);
@@ -254,6 +256,7 @@ fn mono_and_non_finite_samples_recover_after_starvation() {
             boost_tenths: 0,
             ..Settings::default()
         },
+        48000.,
         48000.,
         768,
     );
@@ -278,4 +281,38 @@ fn mono_and_non_finite_samples_recover_after_starvation() {
         }
     });
     assert_eq!(output.underruns, 1);
+}
+
+#[test]
+fn source_rates_resample_to_output_rate() {
+    for (input_rate, output_rate) in [
+        (16000.0, 48000.0),
+        (24000.0, 44100.0),
+        (44100.0, 48000.0),
+        (96000.0, 44100.0),
+    ] {
+        let (mut input, mut output) = stream::stream(
+            Settings {
+                smart: false,
+                boost_tenths: 0,
+                ..Settings::default()
+            },
+            input_rate,
+            output_rate,
+            768,
+        );
+        let mut owed = 0.0;
+        let mut count = 0.0;
+        for _ in 0..2000 {
+            owed += 512.0 * input_rate / output_rate;
+            while owed >= 1.0 {
+                input.push(0.5 * (TAU * 300.0 * count / input_rate).sin() as f32);
+                count += 1.0;
+                owed -= 1.0;
+            }
+            output.render(512, |_, y| assert!(y.abs() <= 0.5 + 1e-5));
+        }
+        assert_eq!((input.overruns, output.underruns), (0, 0));
+        assert!((output.shared.levels().output - db(0.5)).abs() < 0.05);
+    }
 }

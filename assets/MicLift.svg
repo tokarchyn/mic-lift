@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <path fill="#202024" stroke="#424246" stroke-width="4"
+        d="M390 102H634 C743 102 802 102 862 162 S922 281 922 390
+           V634 C922 743 922 802 862 862 S743 922 634 922
+           H390 C281 922 222 922 162 862 S102 743 102 634
+           V390 C102 281 102 222 162 162 S281 102 390 102Z"/>
+  <path fill="none" stroke="#ff6158" stroke-width="78" stroke-linecap="round"
+        d="M266 569l23-86 M359 649l66-246 M454 728l116-432 M599 621l66-246 M735 541l23-86"/>
+</svg>

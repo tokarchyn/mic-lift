@@ -61,7 +61,12 @@ pub struct Output {
     pub underruns: usize,
 }
 
-pub fn stream(settings: Settings, rate: f64, fill: usize) -> (Input, Output) {
+pub fn stream(
+    settings: Settings,
+    input_rate: f64,
+    output_rate: f64,
+    fill: usize,
+) -> (Input, Output) {
     let (writer, reader) = RingBuffer::new(32768);
     let shared = Arc::new(Shared::default());
     shared.settings.store(settings);
@@ -76,8 +81,8 @@ pub fn stream(settings: Settings, rate: f64, fill: usize) -> (Input, Output) {
         Output {
             shared,
             queue: reader,
-            processor: Processor::new(rate, settings),
-            ratio: 48000.0 / rate,
+            processor: Processor::new(output_rate, settings),
+            ratio: input_rate / output_rate,
             fill,
             primed: false,
             drift: 0.0,

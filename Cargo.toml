@@ -13,10 +13,10 @@ dispatch2 = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication",
     "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSFont",
-    "NSGraphics", "NSImage", "NSLevelIndicator", "NSLevelIndicatorCell", "NSMenu",
-    "NSMenuItem", "NSPopUpButton", "NSResponder", "NSRunningApplication", "NSSegmentedCell",
+    "NSGraphics", "NSImage", "NSImageView", "NSLayoutConstraint", "NSLevelIndicator", "NSLevelIndicatorCell", "NSMenu",
+    "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSResponder", "NSRunningApplication", "NSSegmentedCell",
     "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton",
-    "NSStatusItem", "NSText", "NSTextField", "NSView", "NSWindow",
+    "NSStatusItem", "NSSwitch", "NSText", "NSTextField", "NSView", "NSVisualEffectView", "NSWindow",
 ] }
 objc2-foundation = "0.3"
 objc2-core-audio = "0.3"
