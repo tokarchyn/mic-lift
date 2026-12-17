@@ -9,7 +9,10 @@ use objc2_app_kit::*;
 use objc2_foundation::{
     NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    time::{Duration, Instant},
+};
 
 type Label = Retained<NSTextField>;
 
@@ -72,22 +75,22 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-pub const WIDTH: f64 = 656.;
-pub const HEIGHT: f64 = 574.;
-pub const MARGIN: f64 = 22.;
-pub const FOOTER_ROW: f64 = HEIGHT - 27.;
-pub const FOOTER_RULE: f64 = HEIGHT - 54.;
-const CONTROL_X: f64 = 165.;
+pub const WIDTH: f64 = 680.;
+pub const HEIGHT: f64 = 624.;
+pub const MARGIN: f64 = 28.;
+pub const FOOTER_ROW: f64 = HEIGHT - 32.;
+pub const FOOTER_RULE: f64 = HEIGHT - 64.;
+const CONTROL_X: f64 = 180.;
 const READOUT_WIDTH: f64 = 93.;
 const READOUT_X: f64 = WIDTH - MARGIN - READOUT_WIDTH;
 const SLIDER_WIDTH: f64 = READOUT_X + 2. - CONTROL_X;
-const METER_X: f64 = 168.;
+const METER_X: f64 = 183.;
 const METER_WIDTH: f64 = READOUT_X - 1. - METER_X;
 const PICKER_WIDTH: f64 = WIDTH - MARGIN + 2. - CONTROL_X;
 const MODE_WIDTH: f64 = 161.;
-const START_WIDTH: f64 = 96.;
+const START_WIDTH: f64 = 114.;
 const START_X: f64 = WIDTH - MARGIN - START_WIDTH;
-const RESET_X: f64 = START_X - 73.;
+const RESET_X: f64 = START_X - 78.;
 const STATUS_WIDTH: f64 = RESET_X - 8. - MARGIN;
 const SHORTCUT_WIDTH: f64 = 170.;
 const IGNORE_X: f64 = CONTROL_X + SHORTCUT_WIDTH + 10.;
@@ -100,6 +103,42 @@ pub fn secondary() -> Retained<NSColor> {
     NSColor::colorWithWhite_alpha(0.76, 1.)
 }
 
+// Standard window buttons sit at different heights across macOS versions.
+pub fn title_row(root: &NSView) -> f64 {
+    let Some(button) = root
+        .window()
+        .and_then(|w| w.standardWindowButton(NSWindowButton::CloseButton))
+    else {
+        return 16.;
+    };
+    let frame = button.convertRect_toView(button.bounds(), Some(root));
+    HEIGHT - frame.origin.y - frame.size.height / 2.
+}
+
+#[derive(Default)]
+struct ReadoutClock {
+    last: Option<Instant>,
+    peak_reduction: f32,
+}
+
+impl ReadoutClock {
+    fn sample(&mut self, now: Instant, reduction: f32) -> Option<f32> {
+        // The stream clears peak reduction on every meter tick. Hold the
+        // largest reading until the slower numeric display catches up.
+        if reduction > self.peak_reduction {
+            self.peak_reduction = reduction;
+        }
+        if self
+            .last
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(240))
+        {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.peak_reduction))
+    }
+}
+
 struct Meter {
     name: Label,
     bar: Retained<NSLevelIndicator>,
@@ -108,11 +147,15 @@ struct Meter {
 }
 
 impl Meter {
-    fn show(&self, peak: f32) {
+    fn update_bar(&self, peak: f32) {
         let level = peak.max(self.level.get() - 1.6);
         self.level.set(level);
         self.bar
             .setDoubleValue(f64::from((level + 60.0).max(0.0) * 0.6));
+    }
+
+    fn update_value(&self) {
+        let level = self.level.get();
         let text = if level < -80.0 {
             "—".into()
         } else {
@@ -162,7 +205,12 @@ pub struct Panel {
     peak: Slider,
     low_cut: Retained<NSSwitch>,
     limiter: Retained<NSSwitch>,
-    activity: Label,
+    hint: Label,
+    activity: Retained<NSView>,
+    rms: Label,
+    boost: Label,
+    reduction: Label,
+    readouts: RefCell<ReadoutClock>,
     settings: Cell<Settings>,
     source_uid: RefCell<Option<String>>,
 }
@@ -202,15 +250,10 @@ impl Panel {
         root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         root.setState(NSVisualEffectState::Active);
         window.setContentView(Some(&root));
-        let view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
-        root.addSubview(&view);
-
-        // Place controls by row center, measured down from the top of the panel.
-        let add = |item: &NSView, x, row, w, h| {
-            item.setFrame(rect(x, HEIGHT - row - h * 0.5, w, h));
-            view.addSubview(item);
-        };
-        let surface = |frame, color: &NSColor, radius| {
+        window.layoutIfNeeded();
+        let title_row = title_row(&root);
+        // The home screen and setup share the same glass, title and action bar.
+        let surface = |view: &NSView, frame, color: &NSColor, radius| {
             let fill = NSBox::new(mtm);
             fill.setBoxType(NSBoxType::Custom);
             fill.setTitlePosition(NSTitlePosition::NoTitle);
@@ -220,20 +263,52 @@ impl Panel {
             fill.setFrame(frame);
             view.addSubview(&fill);
         };
-        // Keep the text readable even with a bright desktop behind the glass.
         surface(
+            &root,
             bounds,
-            &NSColor::colorWithSRGBRed_green_blue_alpha(0.025, 0.025, 0.04, 0.43),
+            &NSColor::colorWithSRGBRed_green_blue_alpha(0.025, 0.025, 0.04, 0.48),
             0.,
         );
         surface(
-            rect(0., 0., WIDTH, 54.),
+            &root,
+            rect(0., 0., WIDTH, 64.),
             &NSColor::colorWithWhite_alpha(1., 0.035),
             0.,
         );
-        for (row, inset) in [(46., 0.), (264., 22.), (421., 22.), (FOOTER_RULE, 0.)] {
+        // Mirror the top edge across the native traffic lights.
+        for row in [2. * title_row, FOOTER_RULE] {
             surface(
-                rect(inset, HEIGHT - row, WIDTH - 2. * inset, 1.),
+                &root,
+                rect(0., HEIGHT - row, WIDTH, 1.),
+                &NSColor::colorWithWhite_alpha(1., 0.10),
+                0.,
+            );
+        }
+        let title = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(14., unsafe {
+            NSFontWeightSemibold
+        })));
+        title.sizeToFit();
+        let size = title.frame().size;
+        let x = (WIDTH - size.width - 24.) / 2.;
+        // The system label's visible glyphs sit one point below its frame center.
+        let text_center = HEIGHT - title_row + 1.;
+        title.setFrameOrigin(NSPoint::new(x + 24., text_center - size.height / 2.));
+        root.addSubview(&title);
+        let mark = NSImageView::imageViewWithImage(&crate::icon::waveform(false, false, None), mtm);
+        mark.setContentTintColor(Some(&accent()));
+        mark.setFrame(rect(x, HEIGHT - title_row - 9., 18., 18.));
+        root.addSubview(&mark);
+        let view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+        root.addSubview(&view);
+        let add = |item: &NSView, x, row, w, h| {
+            item.setFrame(rect(x, HEIGHT - row - h * 0.5, w, h));
+            view.addSubview(item);
+        };
+        let surface = |frame, color: &NSColor, radius| surface(&view, frame, color, radius);
+        for row in [160., 290., 460.] {
+            surface(
+                rect(MARGIN, HEIGHT - row, WIDTH - 2. * MARGIN, 1.),
                 &NSColor::colorWithWhite_alpha(1., 0.10),
                 0.,
             );
@@ -267,11 +342,11 @@ impl Panel {
             {
                 let icon = NSImageView::imageViewWithImage(&image, mtm);
                 icon.setContentTintColor(Some(&secondary()));
-                add(&icon, 22., row, 18., 18.);
+                add(&icon, MARGIN, row, 18., 18.);
             }
         };
         let meter = |name: &str, row| {
-            let title = label(name, 46., row, 117., 13., false);
+            let title = label(name, MARGIN + 24., row, 120., 13., false);
             title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             surface(
                 rect(METER_X, HEIGHT - row - 4., METER_WIDTH, 8.),
@@ -312,7 +387,7 @@ impl Panel {
             control.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
             add(&control, CONTROL_X, row, SLIDER_WIDTH, 24.);
             Slider {
-                label: label(name, 22., row, 140., 13., false),
+                label: label(name, MARGIN, row, 140., 13., false),
                 control,
                 value: readout(row),
             }
@@ -327,43 +402,66 @@ impl Panel {
             item.setAccessibilityLabel(Some(&NSString::from_str(name)));
             item.sizeToFit();
             let size = item.frame().size;
-            label(name, x, 453., end - x - size.width, 13., false);
-            add(&item, end - size.width, 453., size.width, size.height);
+            label(name, x, 492., end - x - size.width, 13., false);
+            add(&item, end - size.width, 492., size.width, size.height);
             item
         };
 
-        let title = label(&name, 0., 23., 140., 14., true);
-        let width = title.fittingSize().width;
-        let x = (WIDTH - width - 24.) * 0.5;
-        title.setFrameOrigin(NSPoint::new(x + 24., title.frame().origin.y));
-        let mark = NSImageView::imageViewWithImage(&crate::icon::waveform(false, false, None), mtm);
-        mark.setContentTintColor(Some(&accent()));
-        add(&mark, x, 23., 18., 18.);
-        glyph(ns_string!("mic"), 73.);
-        let input = meter("Source", 73.);
-        glyph(ns_string!("waveform"), 103.);
-        let output = meter("BlackHole 2ch", 103.);
-        let activity = label("—", 22., 132., WIDTH - 44., 12., false);
-        activity.setTextColor(Some(&secondary()));
-        label("Source microphone", 22., 168., 144., 13., false);
+        glyph(ns_string!("mic"), 68.);
+        let input = meter("Source", 68.);
+        glyph(ns_string!("waveform"), 100.);
+        let output = meter("BlackHole 2ch", 100.);
+        let hint = label(
+            "Choose BlackHole 2ch as the microphone in your calling app.",
+            MARGIN,
+            132.,
+            WIDTH - 2. * MARGIN,
+            12.,
+            false,
+        );
+        hint.setTextColor(Some(&secondary()));
+        let activity = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        add(&activity, MARGIN, 132., WIDTH - 2. * MARGIN, 20.);
+        let metric = |name: &str, x, end| {
+            let caption = NSTextField::labelWithString(&NSString::from_str(name), mtm);
+            caption.setFont(Some(&NSFont::systemFontOfSize(12.)));
+            caption.setTextColor(Some(&secondary()));
+            caption.sizeToFit();
+            let h = caption.frame().size.height;
+            caption.setFrameOrigin(NSPoint::new(x, (20. - h) / 2.));
+            activity.addSubview(&caption);
+            let number = NSTextField::labelWithString(ns_string!("—"), mtm);
+            number.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+                12.,
+                unsafe { NSFontWeightMedium },
+            )));
+            number.setAlignment(NSTextAlignment::Right);
+            number.setFrame(rect(end - 86., (20. - h) / 2., 86., h));
+            activity.addSubview(&number);
+            number
+        };
+        let rms = metric("Input RMS", 0., 154.);
+        let boost = metric("Boost", 250., 374.);
+        let reduction = metric("Reduction", 470., WIDTH - 2. * MARGIN);
+        label("Source microphone", MARGIN, 189., 144., 13., false);
         let source =
             NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
         source.setAccessibilityLabel(Some(ns_string!("Source microphone")));
         source.setToolTip(Some(ns_string!(
             "The microphone Mic Lift boosts and sends to BlackHole 2ch."
         )));
-        add(&source, CONTROL_X, 168., PICKER_WIDTH, 26.);
+        add(&source, CONTROL_X, 189., PICKER_WIDTH, 26.);
 
-        label("Mac microphone", 22., 201., 144., 13., false);
+        label("Mac microphone", MARGIN, 225., 144., 13., false);
         let microphone =
             NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
         microphone.setAccessibilityLabel(Some(ns_string!("Mac microphone")));
         microphone.setToolTip(Some(ns_string!(
             "Sets the default microphone for every app on this Mac."
         )));
-        add(&microphone, CONTROL_X, 201., PICKER_WIDTH, 26.);
+        add(&microphone, CONTROL_X, 225., PICKER_WIDTH, 26.);
 
-        label("Mute all mics", 22., 234., 144., 13., false);
+        label("Mute all mics", MARGIN, 261., 144., 13., false);
         let shortcut = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Record Shortcut"),
@@ -372,20 +470,28 @@ impl Panel {
                 mtm,
             )
         };
-        shortcut.setAccessibilityLabel(Some(ns_string!("Shortcut to mute or unmute all microphones")));
+        shortcut.setAccessibilityLabel(Some(ns_string!(
+            "Shortcut to mute or unmute all microphones"
+        )));
         shortcut.setToolTip(Some(ns_string!(
             "Mutes or unmutes all microphones from any app. Click, then type the new shortcut. Delete clears it, Escape cancels."
         )));
-        add(&shortcut, CONTROL_X, 234., SHORTCUT_WIDTH, 26.);
+        add(&shortcut, CONTROL_X, 261., SHORTCUT_WIDTH, 26.);
         let ignored =
             NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, true);
         ignored.setAccessibilityLabel(Some(ns_string!("Ignored microphones")));
         ignored.setToolTip(Some(ns_string!(
             "Mic Lift never mutes, unmutes or warns about these microphones."
         )));
-        add(&ignored, IGNORE_X, 234., WIDTH - MARGIN + 2. - IGNORE_X, 26.);
+        add(
+            &ignored,
+            IGNORE_X,
+            261.,
+            WIDTH - MARGIN + 2. - IGNORE_X,
+            26.,
+        );
 
-        label("Voice gain", 22., 295., 145., 14., true);
+        label("Voice gain", MARGIN, 322., 145., 14., true);
         let mode = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &NSArray::from_slice(&[ns_string!("Smart"), ns_string!("Manual")]),
@@ -403,10 +509,16 @@ impl Panel {
             SMART,
         );
         mode.setToolTip_forSegment(Some(ns_string!("Apply the same boost to all sounds.")), 1);
-        add(&mode, WIDTH - 20. - MODE_WIDTH, 295., MODE_WIDTH, 28.);
+        add(
+            &mode,
+            WIDTH - MARGIN + 2. - MODE_WIDTH,
+            322.,
+            MODE_WIDTH,
+            28.,
+        );
         let configure = unsafe {
             NSButton::buttonWithTitle_target_action(
-                ns_string!("Help Configure…"),
+                ns_string!("Tune your voice…"),
                 Some(app),
                 Some(sel!(configure:)),
                 mtm,
@@ -427,15 +539,21 @@ impl Panel {
         configure.setToolTip(Some(ns_string!(
             "Record a few short takes and compare Smart settings by ear."
         )));
-        add(&configure, 170., 295., 145., 24.);
-        let gain = slider("Max boost", "Boost in decibels", 330., 0., 60.);
+        add(
+            &configure,
+            WIDTH - MARGIN - MODE_WIDTH - 157.,
+            322.,
+            143.,
+            28.,
+        );
+        let gain = slider("Max boost", "Boost in decibels", 362., 0., 60.);
         gain.control.setTrackFillColor(Some(&accent()));
         gain.value.setTextColor(Some(&accent()));
-        let floor = slider("Quiet floor", "Quiet floor in dBFS", 363., -90., -30.);
+        let floor = slider("Quiet floor", "Quiet floor in dBFS", 398., -90., -30.);
         floor.control.setToolTip(Some(ns_string!(
             "Set just above the room level during a pause. Below this level, boost fades to zero."
         )));
-        let goal = slider("Voice target", "Voice target in dBFS", 396., -30., -12.);
+        let goal = slider("Voice target", "Voice target in dBFS", 434., -30., -12.);
         goal.control.setToolTip(Some(ns_string!(
             "Smart gain backs off as the average signal approaches this level."
         )));
@@ -444,11 +562,11 @@ impl Panel {
         low_cut.setToolTip(Some(ns_string!(
             "Reduces low rumble. Leave off if your transmitter already filters bass."
         )));
-        let limiter = switch("Peak limiter", WIDTH * 0.5 + 25., WIDTH - 24.);
+        let limiter = switch("Peak limiter", WIDTH * 0.5 + 25., WIDTH - MARGIN);
         limiter.setToolTip(Some(ns_string!(
             "When off, only the 0 dBFS overload guard is active."
         )));
-        let peak = slider("Peak ceiling", "Peak ceiling in dBFS", 490., -12., -1.);
+        let peak = slider("Peak ceiling", "Peak ceiling in dBFS", 530., -12., -1.);
 
         let status = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         status.setFont(Some(&NSFont::systemFontOfSize(12.)));
@@ -475,7 +593,7 @@ impl Panel {
                 mtm,
             )
         };
-        surface(rect(START_X, 12., START_WIDTH, 30.), &accent(), 9.);
+        surface(rect(START_X, 15., START_WIDTH, 34.), &accent(), 9.);
         start.setBordered(false);
         start.setImagePosition(NSCellImagePosition::ImageLeft);
         start.setImageHugsTitle(true);
@@ -483,7 +601,7 @@ impl Panel {
         start.setFont(Some(&NSFont::systemFontOfSize_weight(13., unsafe {
             NSFontWeightSemibold
         })));
-        add(&start, START_X, FOOTER_ROW, START_WIDTH, 30.);
+        add(&start, START_X, FOOTER_ROW, START_WIDTH, 34.);
         window.center();
         let panel = Self {
             window,
@@ -504,7 +622,12 @@ impl Panel {
             peak,
             low_cut,
             limiter,
+            hint,
             activity,
+            rms,
+            boost,
+            reduction,
+            readouts: RefCell::default(),
             settings: Cell::default(),
             source_uid: RefCell::default(),
         };
@@ -526,10 +649,11 @@ impl Panel {
         self.home.setHidden(!visible);
     }
 
-    pub fn use_tuned(&self, boost: f32, floor: f32) {
+    pub fn use_tuned(&self, settings: Settings) {
         self.mode.setSelectedSegment(SMART);
-        self.gain.control.setDoubleValue(boost.into());
-        self.floor.control.setDoubleValue(floor.into());
+        self.gain.control.setDoubleValue(settings.boost().into());
+        self.floor.control.setDoubleValue(settings.floor.into());
+        self.goal.control.setDoubleValue(settings.goal.into());
         self.adjust();
     }
 
@@ -665,11 +789,12 @@ impl Panel {
     pub fn clear(&self) {
         for meter in [&self.input, &self.output] {
             meter.level.set(-120.);
-            meter.show(-120.);
+            meter.update_bar(-120.);
+            meter.update_value();
         }
-        self.activity.setStringValue(ns_string!(
-            "Choose BlackHole 2ch as the microphone in your calling app."
-        ));
+        self.readouts.replace(ReadoutClock::default());
+        self.activity.setHidden(true);
+        self.hint.setHidden(false);
     }
 
     pub fn set_status(&self, message: &NSString, live: bool, on: bool, pending: bool) {
@@ -683,7 +808,7 @@ impl Panel {
         self.status.setTextColor(Some(&color));
         let height = self.status.fittingSize().height;
         self.status
-            .setFrame(rect(MARGIN, 27. - height * 0.5, STATUS_WIDTH, height));
+            .setFrame(rect(MARGIN, 32. - height * 0.5, STATUS_WIDTH, height));
         self.start.setEnabled(!pending);
         self.start.setTitle(if on {
             ns_string!("Stop")
@@ -701,19 +826,50 @@ impl Panel {
     }
 
     pub fn update(&self, levels: Levels) {
-        if !self.window.isVisible() || self.window.isMiniaturized() {
+        if !self.window.isVisible() || self.window.isMiniaturized() || self.home.isHidden() {
             return;
         }
-        self.input.show(levels.input);
-        self.output.show(levels.output);
+        self.input.update_bar(levels.input);
+        self.output.update_bar(levels.output);
+        let Some(reduction) = self
+            .readouts
+            .borrow_mut()
+            .sample(Instant::now(), levels.reduction)
+        else {
+            return;
+        };
+        self.hint.setHidden(true);
+        self.activity.setHidden(false);
+        self.input.update_value();
+        self.output.update_value();
         let rms = if levels.rms < -95. {
             "< −95".into()
         } else {
             format!("{:.0}", levels.rms)
         };
-        self.activity.setStringValue(&NSString::from_str(&format!(
-            "Input RMS  {rms} dBFS     ·     Boost  +{:.1} dB     ·     Reduction  {:.1} dB",
-            levels.boost, levels.reduction
-        )));
+        self.rms
+            .setStringValue(&NSString::from_str(&format!("{rms} dBFS")));
+        self.boost
+            .setStringValue(&NSString::from_str(&format!("{:+.1} dB", levels.boost)));
+        self.reduction
+            .setStringValue(&NSString::from_str(&format!("{reduction:.1} dB")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readouts_refresh_immediately_then_hold_the_largest_reduction() {
+        let start = Instant::now();
+        let mut clock = ReadoutClock::default();
+        let mut tick = |ms, reduction| clock.sample(start + Duration::from_millis(ms), reduction);
+        assert!(tick(0, -0.).unwrap().is_sign_positive());
+        assert_eq!(tick(60, 2.4), None);
+        assert_eq!(tick(120, 0.), None);
+        assert_eq!(tick(180, 0.5), None);
+        assert_eq!(tick(240, 0.), Some(2.4));
+        assert_eq!(tick(540, 0.), Some(0.));
     }
 }

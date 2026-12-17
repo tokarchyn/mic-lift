@@ -102,8 +102,7 @@ define_class!(
             if self.ivars().recording.get() {
                 self.use_shortcut();
             }
-            self.setup().pause();
-            self.sync_ticker();
+            self.leave_setup();
         }
     }
 
@@ -240,8 +239,17 @@ define_class!(
 
         #[unsafe(method(setupLike:))]
         fn setup_like(&self, button: &NSButton) {
-            self.setup().like(button.tag() as usize, button.state() == NSControlStateValueOn);
+            self.setup().like(button.tag() as usize);
         }
+
+        #[unsafe(method(setupSection:))]
+        fn setup_section(&self, control: &NSSegmentedControl) {
+            self.setup().section(control.selectedSegment() as usize);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(setupDetails:))]
+        fn setup_details(&self, _: &AnyObject) { self.setup().toggle_details(); }
 
         #[unsafe(method(setupNarrow:))]
         fn setup_narrow(&self, _: &AnyObject) {
@@ -257,8 +265,8 @@ define_class!(
 
         #[unsafe(method(setupChoose:))]
         fn setup_choose(&self, _: &AnyObject) {
-            if let Some((boost, floor)) = self.setup().chosen() {
-                self.panel().use_tuned(boost, floor);
+            if let Some(settings) = self.setup().chosen() {
+                self.panel().use_tuned(settings);
                 self.apply();
                 self.leave_setup();
             }

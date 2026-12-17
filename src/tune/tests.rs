@@ -19,12 +19,13 @@ impl Mic {
     fn samples(&mut self, count: usize, room: f32, voice: Option<f32>) -> Vec<f32> {
         (0..count)
             .map(|_| {
-                self.noise = self.noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                self.noise = self
+                    .noise
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
                 let uniform = (self.noise >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0;
                 self.phase += TAU * 220.0 / RATE;
-                let tone = voice.map_or(0.0, |v| {
-                    amplitude(v) * (SQRT_2 * self.phase.sin()) as f32
-                });
+                let tone = voice.map_or(0.0, |v| amplitude(v) * (SQRT_2 * self.phase.sin()) as f32);
                 uniform * amplitude(room) * 3.0_f32.sqrt() + tone
             })
             .collect()
@@ -130,7 +131,7 @@ fn redoing_a_step_keeps_the_other_takes() {
 }
 
 #[test]
-fn first_round_spans_measured_levels_and_narrows_around_picks() {
+fn first_round_spans_measured_levels() {
     let levels = Levels {
         room: -68.0,
         quiet: -52.0,
@@ -141,24 +142,8 @@ fn first_round_spans_measured_levels_and_narrows_around_picks() {
     assert_eq!(first.boosts(), [40.0, 29.0, 18.0]);
     assert_eq!(first.floors(), [-71.0, -63.0, -55.0]);
 
-    let second = first.narrow(&[(29.0, -63.0)]);
-    assert_eq!(second.boosts(), [35.0, 29.0, 23.0]);
-    assert_eq!(second.floors(), [-67.0, -63.0, -59.0]);
-
-    let third = second.narrow(&[(35.0, -67.0), (29.0, -63.0)]);
-    assert_eq!(third.boosts(), [35.0, 32.0, 29.0]);
-    assert_eq!(third.floors(), [-67.0, -65.0, -63.0]);
-
-    let edge = Grid {
-        boost: Axis { lo: 0.0, hi: 12.0 },
-        floor: Axis {
-            lo: -90.0,
-            hi: -78.0,
-        },
-    }
-    .narrow(&[(0.0, -90.0)]);
-    assert_eq!(edge.boosts(), [6.0, 3.0, 0.0]);
-    assert_eq!(edge.floors(), [-90.0, -87.0, -84.0]);
+    let edge = Axis::new(0., 0., 12., BOOST_LIMITS);
+    assert_eq!(edge.values(), [0., 6., 12.]);
 
     let crowded = Grid::first(
         &Levels {
@@ -185,49 +170,152 @@ fn test_clip(mic: &mut Mic) -> TestClip {
         samples,
         rate: RATE,
         pause: start..end,
+        loud_start: 6 * second,
     }
 }
 
-#[test]
-fn rounds_hide_versions_that_sound_the_same() {
-    let clip = test_clip(&mut Mic::default());
-    let grid = Grid {
-        boost: Axis { lo: 40.0, hi: 60.0 },
-        floor: Axis {
-            lo: -63.0,
-            hi: -55.0,
-        },
+fn explore() -> Round {
+    let levels = Levels {
+        room: -68.,
+        quiet: -52.,
+        normal: -42.,
+        loud: -30.,
     };
-    let round = Round::new(grid, &clip, Settings::default());
-    assert_eq!(round.clips.len(), ORIGINAL + 1);
-    assert_eq!(round.original.len(), round.variants[0].levels.len());
-    assert!(round.variants.iter().all(|v| v.limiting.len() == v.levels.len()));
-    assert!(round.clips.iter().all(|c| c.len() == clip.samples.len()));
-    for (i, variant) in round.variants.iter().enumerate() {
-        if i < 6 {
-            assert_eq!(variant.same_as, Some(6 + i % 3), "variant {i}");
-        } else {
-            assert_eq!(variant.same_as, None, "variant {i}");
-            assert!(variant.pause < -60.0, "variant {i} pause {}", variant.pause);
-        }
+    let base = Settings {
+        smart: false,
+        low_cut: true,
+        peak: -3,
+        ..Settings::default()
+    };
+    Round::explore(test_clip(&mut Mic::default()), levels, base).unwrap()
+}
+
+#[test]
+fn first_round_offers_distinct_sounds_and_preserves_filters() {
+    let round = explore();
+    assert_eq!(round.cards.len(), 6);
+    assert_eq!(round.required(), 2);
+    assert_eq!(round.sections[2], 96000..192000);
+    assert_eq!(round.sections[3], 192000..288000);
+    assert_eq!(round.sections[4], 288000..336000);
+    for (i, v) in round.cards.iter().enumerate() {
+        let s = v.settings.unwrap();
+        assert!(s.smart && s.low_cut && s.peak == -3);
+        assert!(round.acceptable(v));
+        assert_eq!(v.samples.len(), round.original.samples.len());
+        assert_eq!(v.levels.len(), v.limiting.len());
+        assert!(
+            round.cards[..i]
+                .iter()
+                .all(|other| !sounds_same(&other.levels, &v.levels))
+        );
     }
-    let full = &round.variants[6];
-    assert!((full.voice + 18.0).abs() < 1.5, "voice {}", full.voice);
 }
 
 #[test]
 fn low_floor_lifts_the_room_in_pauses() {
-    let clip = test_clip(&mut Mic::default());
-    let grid = Grid {
-        boost: Axis { lo: 40.0, hi: 40.0 },
-        floor: Axis {
-            lo: -80.0,
-            hi: -64.0,
-        },
+    let round = explore();
+    let settings = Settings {
+        boost_tenths: 400,
+        floor: -80,
+        ..Settings::default()
     };
-    let round = Round::new(grid, &clip, Settings::default());
-    let (open, gated) = (&round.variants[6], &round.variants[8]);
-    assert!(open.pause > gated.pause + 20.0, "{} vs {}", open.pause, gated.pause);
+    let open = round.process(settings);
+    let gated = round.process(Settings {
+        floor: -64,
+        ..settings
+    });
+    assert!(open.signature[1] > gated.signature[1] + 20.);
+    assert!(!round.acceptable(&open));
+    assert!((gated.signature[1] + 68.).abs() < 1.);
+    // The abrupt jump from quiet to loud still hits the limiter at +40 dB.
+    assert!(gated.reduction() > 3.);
+    assert!(!round.acceptable(&gated));
+}
+
+#[test]
+fn narrowing_keeps_both_picks_and_reviews_the_exact_choice() {
+    let first = explore();
+    let second = first.advance(&[0, 1]);
+    assert_eq!(second.phase, Phase::Refine);
+    assert_eq!(
+        second.cards.first().unwrap().settings,
+        first.cards[0].settings
+    );
+    assert_eq!(
+        second.cards.last().unwrap().settings,
+        first.cards[1].settings
+    );
+    assert!((2..=4).contains(&second.cards.len()));
+    for i in 0..second.cards.len() {
+        let third = second.advance(&[i]);
+        if third.phase == Phase::Review {
+            assert_eq!(third.cards[1].settings, second.cards[i].settings);
+            continue;
+        }
+        assert_eq!(third.phase, Phase::Decide);
+        assert!(third.cards[0].delta(&third.cards[1]) >= 0.75);
+        for winner in 0..2 {
+            let review = third.advance(&[winner]);
+            assert_eq!(review.phase, Phase::Review);
+            assert!(review.cards[0].settings.is_none());
+            assert_eq!(review.cards[1].settings, third.cards[winner].settings);
+            assert!(Arc::ptr_eq(
+                &review.cards[1].samples,
+                &third.cards[winner].samples
+            ));
+        }
+    }
+}
+
+#[test]
+fn settings_interpolate_in_device_units() {
+    let a = Settings {
+        boost_tenths: 150,
+        floor: -54,
+        goal: -21,
+        ..Settings::default()
+    };
+    let b = Settings {
+        boost_tenths: 390,
+        floor: -71,
+        goal: -15,
+        ..a
+    };
+    assert_eq!(
+        between(a, b, 2),
+        Settings {
+            boost_tenths: 230,
+            floor: -60,
+            goal: -19,
+            ..a
+        }
+    );
+    assert_eq!(
+        between(a, b, 4),
+        Settings {
+            boost_tenths: 310,
+            floor: -65,
+            goal: -17,
+            ..a
+        }
+    );
+}
+
+#[test]
+fn single_distinct_version_goes_directly_to_review() {
+    let mut clip = test_clip(&mut Mic::default());
+    clip.samples.fill(0.);
+    let levels = Levels {
+        room: -68.,
+        quiet: -52.,
+        normal: -42.,
+        loud: -30.,
+    };
+    let one = Round::explore(clip, levels, Settings::default()).unwrap();
+    assert_eq!(one.cards.len(), 1);
+    assert_eq!(one.required(), 1);
+    assert_eq!(one.advance(&[0]).phase, Phase::Review);
 }
 
 #[test]
@@ -259,9 +347,11 @@ fn resampling_keeps_the_pause_in_place() {
         samples: vec![0.25; 48000],
         rate: 48000.0,
         pause: 24000..36000,
+        loud_start: 42000,
     };
     let resampled = clip.resample(44100.0);
     assert_eq!(resampled.samples.len(), 44100);
     assert_eq!(resampled.pause, 22050..33075);
+    assert_eq!(resampled.loud_start, 38588);
     assert!(resampled.samples.iter().all(|&x| x == 0.25));
 }

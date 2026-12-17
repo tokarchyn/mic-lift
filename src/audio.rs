@@ -128,8 +128,12 @@ struct Playback {
 
 struct Speaker {
     state: Arc<Playback>,
-    clips: Arc<Vec<Vec<f32>>>,
-    position: usize,
+    clips: Vec<Arc<Vec<f32>>>,
+    // Keep seeks, sample switches and section boundaries in clip frames,
+    // even if the user moved to a different output after rendering.
+    position: f64,
+    step: f64,
+    end: usize,
 }
 
 impl Callback for Speaker {
@@ -139,10 +143,10 @@ impl Callback for Speaker {
     }
     unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
         if let Some(target) = self.state.seek_after.swap(0, Relaxed).checked_sub(1) {
-            self.position = target;
+            self.position = target as f64;
         }
         let chosen = self.state.clip.load(Relaxed);
-        let clip = self.clips.get(chosen).or(self.clips.last())?;
+        let clip = self.clips.get(chosen)?.get(..self.end)?;
         let mut played = 0;
         for b in buffers {
             let channels = b.mNumberChannels as usize;
@@ -152,13 +156,17 @@ impl Callback for Speaker {
             let n = frames(b, b.mNumberChannels)?;
             let out = unsafe { slice::from_raw_parts_mut(b.mData.cast::<f32>(), n * channels) };
             for (i, frame) in out.chunks_exact_mut(channels).enumerate() {
-                frame.fill(clip.get(self.position + i).copied().unwrap_or(0.0));
+                let position = self.position + i as f64 * self.step;
+                let j = position as usize;
+                let a = clip.get(j).copied().unwrap_or(0.);
+                let b = clip.get(j + 1).copied().unwrap_or(a);
+                frame.fill(a + (b - a) * (position - j as f64) as f32);
             }
             played = n;
         }
-        self.position += played;
-        self.state.position.store(self.position, Relaxed);
-        if self.position >= clip.len() {
+        self.position += played as f64 * self.step;
+        self.state.position.store((self.position as usize).min(self.end), Relaxed);
+        if self.position >= clip.len() as f64 {
             self.state.finished.store(true, Relaxed);
         }
         Some(())
@@ -332,9 +340,11 @@ pub struct Player {
 impl Player {
     pub fn start(
         device: u32,
-        clips: Arc<Vec<Vec<f32>>>,
+        clips: Vec<Arc<Vec<f32>>>,
         clip: usize,
         position: usize,
+        end: usize,
+        step: f64,
     ) -> Result<Self, i32> {
         let state = Arc::new(Playback::default());
         state.clip.store(clip, Relaxed);
@@ -342,7 +352,9 @@ impl Player {
         let speaker = Speaker {
             state: state.clone(),
             clips,
-            position,
+            position: position as f64,
+            step,
+            end,
         };
         Ok(Self {
             _output: Registration::start(device, speaker)?,

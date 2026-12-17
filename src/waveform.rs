@@ -17,7 +17,7 @@ pub struct Trace {
     heights: RefCell<Vec<f32>>,
     limited: RefCell<Vec<bool>>,
     played: Cell<Option<usize>>,
-    dimmed: Cell<bool>,
+    selected: Cell<bool>,
     index: Cell<usize>,
     clicked: Cell<f64>,
 }
@@ -78,6 +78,9 @@ impl Waveform {
     }
 
     fn scrub(&self) {
+        if self.index() == usize::MAX {
+            return;
+        }
         let Some(window) = self.window() else {
             return;
         };
@@ -98,11 +101,18 @@ impl Waveform {
         (self.bounds().size.width / STRIDE).floor().max(1.) as usize
     }
 
-    pub fn show(&self, levels: &[f32], limiting: &[f32], dimmed: bool) {
+    pub fn show(&self, levels: &[f32], limiting: &[f32], selected: bool) {
         let count = self.count();
         let heights: Vec<f32> = tune::bars(levels, count)
             .into_iter()
-            .map(|db| ((db - QUIETEST) / -QUIETEST).clamp(0.0, 1.0))
+            .enumerate()
+            .map(|(i, peak)| {
+                let start = i * levels.len() / count;
+                let end = ((i + 1) * levels.len() / count).max(start + 1);
+                let mean = levels[start..end].iter().sum::<f32>() / (end - start) as f32;
+                let db = 0.4 * peak + 0.6 * mean;
+                ((db - QUIETEST) / -QUIETEST).clamp(0., 1.).powf(1.55)
+            })
             .collect();
         let limited: Vec<bool> = tune::bars(limiting, count)
             .into_iter()
@@ -111,11 +121,11 @@ impl Waveform {
         let trace = self.ivars();
         if *trace.heights.borrow() != heights
             || *trace.limited.borrow() != limited
-            || trace.dimmed.get() != dimmed
+            || trace.selected.get() != selected
         {
             trace.heights.replace(heights);
             trace.limited.replace(limited);
-            trace.dimmed.set(dimmed);
+            trace.selected.set(selected);
             self.setNeedsDisplay(true);
         }
     }
@@ -133,10 +143,17 @@ impl Waveform {
         let played = trace.played.get();
         let middle = bounds.origin.y + bounds.size.height * 0.5;
         let (limited_color, played_color) = (NSColor::systemOrangeColor(), accent());
-        let idle_color = NSColor::colorWithWhite_alpha(1., if trace.dimmed.get() { 0.18 } else { 0.55 });
+        let idle_color = if trace.selected.get() {
+            accent().colorWithAlphaComponent(0.8)
+        } else {
+            NSColor::colorWithWhite_alpha(1., 0.63)
+        };
+        let playhead = NSColor::whiteColor();
         let limited = trace.limited.borrow();
         for (i, &height) in trace.heights.borrow().iter().enumerate() {
-            let color = if limited.get(i).copied().unwrap_or(false) {
+            let color = if played == Some(i) {
+                &playhead
+            } else if limited.get(i).copied().unwrap_or(false) {
                 &limited_color
             } else if played.is_some_and(|p| i < p) {
                 &played_color
@@ -144,7 +161,11 @@ impl Waveform {
                 &idle_color
             };
             color.set();
-            let bar = (f64::from(height) * bounds.size.height).max(1.);
+            let bar = if played == Some(i) {
+                bounds.size.height
+            } else {
+                (f64::from(height) * bounds.size.height).max(1.)
+            };
             NSRectFillUsingOperation(
                 NSRect::new(
                     NSPoint::new(bounds.origin.x + i as f64 * STRIDE, middle - bar * 0.5),

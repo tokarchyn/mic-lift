@@ -7,6 +7,33 @@ fn amplitude(db: f32) -> f32 {
 }
 
 #[test]
+fn sample_switch_keeps_time_and_stops_at_section_end() {
+    let state = Arc::new(Playback::default());
+    let mut speaker = Speaker {
+        state: state.clone(),
+        clips: vec![
+            Arc::new(vec![0., 0.5, 1., 1.]),
+            Arc::new(vec![0., -0.5, -1., 1.]),
+        ],
+        position: 0.,
+        step: 0.5,
+        end: 3,
+    };
+    let mut out = [0.; 4];
+    unsafe { speaker.process(&[buffer(&mut out, 2)]).unwrap() };
+    assert_eq!(out, [0., 0., 0.25, 0.25]);
+    assert_eq!(state.position.load(Relaxed), 1);
+    state.clip.store(1, Relaxed);
+    unsafe { speaker.process(&[buffer(&mut out, 2)]).unwrap() };
+    assert_eq!(out, [-0.5, -0.5, -0.75, -0.75]);
+    assert!(!state.finished.load(Relaxed));
+    unsafe { speaker.process(&[buffer(&mut out, 1)]).unwrap() };
+    assert_eq!(out, [-1., -1., 0., 0.]);
+    assert_eq!(state.position.load(Relaxed), 3);
+    assert!(state.finished.load(Relaxed));
+}
+
+#[test]
 fn switching_to_manual_resets_large_boost_only_once() {
     for (boost, expected) in [(240, 240), (241, 156), (600, 156)] {
         let mut s = Settings {

@@ -1,15 +1,14 @@
 use crate::dsp::{Processor, Settings, db};
 use std::{array, ops::Range, sync::Arc, thread};
 
-pub const ROUNDS: usize = 3;
-pub const ORIGINAL: usize = 9;
+pub const MAX_CHOICES: usize = 6;
 pub const CLIP: f32 = -1.0;
 pub const NOISY: f32 = -48.0;
 const LOUD_WARNING: f32 = -9.0;
 const BOOST_LIMITS: (f32, f32) = (0.0, 60.0);
 const FLOOR_LIMITS: (f32, f32) = (-90.0, -30.0);
 const FIRST_SPAN: f32 = 12.0;
-const NARROWEST_SPAN: f32 = 2.0;
+
 const GRACE: f64 = 0.5;
 const ROOM_SECONDS: f64 = 3.0;
 const SPEECH_SECONDS: f64 = 2.5;
@@ -21,7 +20,7 @@ const PAUSE_SECONDS: f64 = 2.0;
 const DECAY: f32 = 1.5;
 const SOUND_JUMP: f32 = 12.0;
 const DIGITAL_SILENCE: f32 = -70.0;
-const WINDOW_SECONDS: f64 = 0.05;
+pub const WINDOW_SECONDS: f64 = 0.05;
 const AUDIBLE_DIFFERENCE: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,7 +55,9 @@ impl Step {
     pub fn phrase(self) -> &'static str {
         match self {
             Self::Room => "Don’t speak or type. Mic Lift is measuring the room.",
-            Self::Normal => "“Hi everyone, can you hear me okay? I’ll share my screen in a second.”",
+            Self::Normal => {
+                "“Hi everyone, can you hear me okay? I’ll share my screen in a second.”"
+            }
             Self::Quiet => "“Sorry, give me a moment, I’m looking for that file.”",
             Self::Loud => "“Yes, that’s exactly it, great job everyone!”",
         }
@@ -111,6 +112,7 @@ impl Feedback {
 
 pub struct Take {
     samples: Vec<f32>,
+    waveform: Vec<f32>,
     level: f32,
 }
 
@@ -146,7 +148,9 @@ impl Levels {
                 "Your loud voice comes close to the microphone’s limit. Lowering the transmitter gain a step leaves more room.",
             );
         }
-        notes.push("Click a step to record it again.");
+        if notes.is_empty() {
+            notes.push("Listen for clear words and quiet pauses when you compare.");
+        }
         notes.join(" ")
     }
 }
@@ -156,6 +160,7 @@ pub struct TestClip {
     pub samples: Vec<f32>,
     pub rate: f64,
     pub pause: Range<usize>,
+    pub loud_start: usize,
 }
 
 impl TestClip {
@@ -180,6 +185,7 @@ impl TestClip {
             samples,
             rate,
             pause: scale(self.pause.start)..scale(self.pause.end),
+            loud_start: scale(self.loud_start),
         }
     }
 }
@@ -227,6 +233,12 @@ impl Guide {
 
     pub fn level(&self, step: Step) -> Option<f32> {
         self.takes[step as usize].as_ref().map(|take| take.level)
+    }
+
+    pub fn waveform(&self, step: Step) -> &[f32] {
+        self.takes[step as usize]
+            .as_ref()
+            .map_or(&[], |t| &t.waveform)
     }
 
     pub fn has_takes(&self) -> bool {
@@ -317,7 +329,10 @@ impl Guide {
     fn room(&mut self, start: usize, rms: f32) -> Feedback {
         let quiet = &self.ticks[self.window..];
         let low = quiet.iter().map(|t| t.rms).fold(f32::INFINITY, f32::min);
-        let high = quiet.iter().map(|t| t.rms).fold(f32::NEG_INFINITY, f32::max);
+        let high = quiet
+            .iter()
+            .map(|t| t.rms)
+            .fold(f32::NEG_INFINITY, f32::max);
         if rms > (low + SOUND_JUMP).max(DIGITAL_SILENCE) {
             self.window = self.ticks.len() + 1;
             self.alert = 1.0;
@@ -394,7 +409,11 @@ impl Guide {
         });
         let done = enough && (self.pause >= END_PAUSE || self.overtime >= OVERTIME);
         if done {
-            let first = self.ticks.iter().find(|t| t.voiced).map_or(start, |t| t.start);
+            let first = self
+                .ticks
+                .iter()
+                .find(|t| t.voiced)
+                .map_or(start, |t| t.start);
             let begin = first
                 .saturating_sub((LEAD_IN * self.rate) as usize)
                 .max(self.ticks[0].start);
@@ -450,8 +469,18 @@ impl Guide {
     }
 
     fn finish(&mut self, step: Step, begin: usize, level: f32) {
+        let samples = self.samples.split_off(begin);
+        let len = if step == Step::Room {
+            (PAUSE_SECONDS * self.rate) as usize
+        } else {
+            samples.len()
+        };
         self.takes[step as usize] = Some(Take {
-            samples: self.samples.split_off(begin),
+            waveform: windows(
+                &samples[..len.min(samples.len())],
+                (WINDOW_SECONDS * self.rate) as usize,
+            ),
+            samples,
             level,
         });
         self.stop();
@@ -471,11 +500,13 @@ impl Guide {
         samples.extend_from_slice(&room.samples[..pause]);
         let end = samples.len();
         samples.extend_from_slice(&quiet.samples);
+        let loud_start = samples.len();
         samples.extend_from_slice(&loud.samples);
         Some(TestClip {
             samples,
             rate: self.rate,
             pause: start..end,
+            loud_start,
         })
     }
 }
@@ -520,17 +551,6 @@ impl Axis {
     pub fn values(self) -> [f32; 3] {
         [self.lo, ((self.lo + self.hi) / 2.0).round(), self.hi]
     }
-
-    fn narrow(self, picked: &[f32], limits: (f32, f32)) -> Self {
-        let lo = picked.iter().copied().fold(f32::INFINITY, f32::min);
-        let hi = picked.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        if hi > lo {
-            Self::new(lo, hi, NARROWEST_SPAN, limits)
-        } else {
-            let half = ((self.hi - self.lo) / 4.0).round().max(1.0);
-            Self::new(lo - half, lo + half, NARROWEST_SPAN, limits)
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -570,37 +590,6 @@ impl Grid {
         let (boosts, floors) = (self.boosts(), self.floors());
         array::from_fn(|i| (boosts[i / 3], floors[i % 3]))
     }
-
-    pub fn narrow(&self, picks: &[(f32, f32)]) -> Self {
-        if picks.is_empty() {
-            return *self;
-        }
-        let boosts: Vec<f32> = picks.iter().map(|p| p.0).collect();
-        let floors: Vec<f32> = picks.iter().map(|p| p.1).collect();
-        Self {
-            boost: self.boost.narrow(&boosts, BOOST_LIMITS),
-            floor: self.floor.narrow(&floors, FLOOR_LIMITS),
-        }
-    }
-}
-
-pub struct Variant {
-    pub boost: f32,
-    pub floor: f32,
-    pub voice: f32,
-    pub pause: f32,
-    pub limited: f32,
-    pub levels: Vec<f32>,
-    pub limiting: Vec<f32>,
-    pub same_as: Option<usize>,
-}
-
-pub struct Round {
-    pub grid: Grid,
-    pub variants: Vec<Variant>,
-    pub original: Vec<f32>,
-    pub clips: Arc<Vec<Vec<f32>>>,
-    pub rate: f64,
 }
 
 pub struct Rendered {
@@ -653,64 +642,270 @@ fn sounds_same(a: &[f32], b: &[f32]) -> bool {
         .all(|(x, y)| (x - y).abs() < AUDIBLE_DIFFERENCE || x.max(*y) < DIGITAL_SILENCE)
 }
 
-impl Round {
-    pub fn new(grid: Grid, clip: &TestClip, base: Settings) -> Self {
-        let cells = grid.cells();
-        let size = (clip.rate * WINDOW_SECONDS) as usize;
-        let rendered: Vec<Rendered> = thread::scope(|scope| {
-            let jobs: Vec<_> = cells
-                .iter()
-                .map(|&(boost, floor)| {
-                    let settings = Settings {
-                        smart: true,
-                        boost_tenths: (boost * 10.0).round() as u16,
-                        floor: floor as i8,
-                        ..base
-                    };
-                    scope.spawn(move || render(&clip.samples, clip.rate, settings, size))
-                })
-                .collect();
-            jobs.into_iter().map(|job| job.join().unwrap()).collect()
-        });
-        let mut clips = vec![];
-        let mut variants: Vec<Variant> = cells
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Explore,
+    Refine,
+    Decide,
+    Review,
+}
+
+#[derive(Clone)]
+pub struct Variant {
+    pub name: String,
+    pub settings: Option<Settings>,
+    pub samples: Arc<Vec<f32>>,
+    pub levels: Vec<f32>,
+    pub limiting: Vec<f32>,
+    // Typical speech levels and steady room noise, measured after processing.
+    signature: [f32; 4],
+}
+
+impl Variant {
+    pub fn reduction(&self) -> f32 {
+        self.limiting.iter().copied().fold(0., f32::max)
+    }
+
+    fn distance(&self, other: &Self) -> f32 {
+        self.signature
             .iter()
-            .zip(rendered)
-            .map(|(&(boost, floor), rendered)| {
-                let levels = windows(&rendered.samples, size);
-                let pause = (clip.pause.start / size).min(levels.len())
-                    ..(clip.pause.end / size).min(levels.len());
-                clips.push(rendered.samples);
-                Variant {
-                    boost,
-                    floor,
-                    voice: percentile(levels.iter().copied(), 0.9),
-                    pause: median(levels[pause].iter().copied()),
-                    limited: rendered.limiting.iter().copied().fold(0.0, f32::max),
-                    levels,
-                    limiting: rendered.limiting,
-                    same_as: None,
-                }
-            })
-            .collect();
-        let mut kept: Vec<usize> = vec![];
-        for i in (0..variants.len()).rev() {
-            match kept
-                .iter()
-                .find(|&&j| sounds_same(&variants[i].levels, &variants[j].levels))
-            {
-                Some(&j) => variants[i].same_as = Some(j),
-                None => kept.push(i),
+            .zip(other.signature)
+            .map(|(x, y)| (x - y).powi(2))
+            .sum()
+    }
+
+    fn delta(&self, other: &Self) -> f32 {
+        self.signature
+            .iter()
+            .zip(other.signature)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f32::max)
+    }
+
+    fn named(mut self, name: &str) -> Self {
+        self.name = name.to_owned();
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct Round {
+    pub phase: Phase,
+    pub cards: Vec<Variant>,
+    pub original: Variant,
+    pub rate: f64,
+    pub sections: [Range<usize>; 5],
+    // Positions along the line between the two favorites. Retain the position
+    // even if a duplicate or poor intermediate version was skipped.
+    positions: Vec<u8>,
+}
+
+fn between(a: Settings, b: Settings, sixths: u8) -> Settings {
+    let mix = |x: f32, y: f32| (x + (y - x) * f32::from(sixths) / 6.).round();
+    Settings {
+        boost_tenths: mix(a.boost_tenths.into(), b.boost_tenths.into()) as u16,
+        floor: mix(a.floor.into(), b.floor.into()) as i8,
+        goal: mix(a.goal.into(), b.goal.into()) as i8,
+        ..a
+    }
+}
+
+impl Round {
+    fn measure(&self, levels: &[f32]) -> [f32; 4] {
+        let size = (self.rate * WINDOW_SECONDS) as usize;
+        array::from_fn(|i| {
+            let span = &self.sections[i + 1];
+            // Let gain from normal speech decay before measuring the pause.
+            let start = (span.start / size + if i == 1 { 4 } else { 0 }).min(levels.len());
+            let end = (span.end / size).clamp(start, levels.len());
+            percentile(
+                levels[start..end].iter().copied(),
+                if i == 1 { 0.5 } else { 0.75 },
+            )
+        })
+    }
+
+    fn process(&self, settings: Settings) -> Variant {
+        let window = (self.rate * WINDOW_SECONDS) as usize;
+        let output = render(&self.original.samples, self.rate, settings, window);
+        let levels = windows(&output.samples, window);
+        Variant {
+            name: String::new(),
+            settings: Some(settings),
+            samples: Arc::new(output.samples),
+            signature: self.measure(&levels),
+            levels,
+            limiting: output.limiting,
+        }
+    }
+
+    fn acceptable(&self, v: &Variant) -> bool {
+        v.signature[1] <= self.original.signature[1] + 6. && v.reduction() <= 3.
+    }
+
+    pub fn explore(clip: TestClip, levels: Levels, base: Settings) -> Result<Self, String> {
+        let grid = Grid::first(&levels, base.goal.into());
+        let rate = clip.rate;
+        let n = clip.samples.len();
+        let pause = clip.pause;
+        let mut round = Self {
+            original: Variant {
+                name: "Original".into(),
+                settings: None,
+                signature: [0.; 4],
+                levels: windows(&clip.samples, (rate * WINDOW_SECONDS) as usize),
+                samples: Arc::new(clip.samples),
+                limiting: vec![],
+            },
+            sections: [
+                0..n,
+                0..pause.start,
+                pause.clone(),
+                pause.end..clip.loud_start,
+                clip.loud_start..n,
+            ],
+            rate,
+            phase: Phase::Explore,
+            cards: vec![],
+            positions: vec![],
+        };
+        round.original.signature = round.measure(&round.original.levels);
+        let goals = match base.goal {
+            -30..=-28 => [base.goal, base.goal + 3, base.goal + 6],
+            -14..=-12 => [base.goal, base.goal - 3, base.goal - 6],
+            goal => [goal, goal - 3, goal + 3],
+        };
+        let mut candidates = vec![];
+        // Evaluate the midpoint first so that an equivalent variant cannot
+        // displace it. Keep the saved voice target in the search at the edges.
+        for cell in [4, 0, 1, 2, 3, 5, 6, 7, 8] {
+            let (boost, floor) = grid.cells()[cell];
+            for goal in goals {
+                let setting = Settings {
+                    smart: true,
+                    boost_tenths: (boost * 10.) as u16,
+                    floor: floor as i8,
+                    goal,
+                    ..base
+                };
+                candidates.push(setting);
             }
         }
-        clips.push(clip.samples.clone());
-        Self {
-            grid,
-            variants,
-            original: windows(&clip.samples, size),
-            clips: Arc::new(clips),
-            rate: clip.rate,
+        // Keep only measurements during the search, not 27 full-length recordings.
+        let mut pool: Vec<Variant> = vec![];
+        for batch in candidates.chunks(3) {
+            let measured = thread::scope(|scope| {
+                let round = &round;
+                let jobs: Vec<_> = batch
+                    .iter()
+                    .map(|&s| {
+                        scope.spawn(move || {
+                            let mut v = round.process(s);
+                            v.samples = Arc::default();
+                            v
+                        })
+                    })
+                    .collect();
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            for v in measured {
+                if round.acceptable(&v)
+                    && !pool
+                        .iter()
+                        .any(|other| sounds_same(&v.levels, &other.levels))
+                {
+                    pool.push(v);
+                }
+            }
         }
+        if pool.is_empty() {
+            return Err("All samples boost noise or limit too heavily. Check the mic level and record again.".into());
+        }
+        // Maximize distance to the nearest already selected sound.
+        let mut selected = vec![pool.remove(0)];
+        while !pool.is_empty() && selected.len() < MAX_CHOICES {
+            let score = |v: &Variant| {
+                selected
+                    .iter()
+                    .map(|s| s.distance(v))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            let best = (0..pool.len())
+                .max_by(|&i, &j| score(&pool[i]).total_cmp(&score(&pool[j])))
+                .unwrap();
+            selected.push(pool.remove(best));
+        }
+        for (i, v) in selected.into_iter().enumerate() {
+            let name = format!("Sample {}", (b'A' + i as u8) as char);
+            round
+                .cards
+                .push(round.process(v.settings.unwrap()).named(&name));
+        }
+        Ok(round)
+    }
+
+    pub fn required(&self) -> usize {
+        if self.phase == Phase::Explore {
+            self.cards.len().min(2)
+        } else {
+            1
+        }
+    }
+
+    pub fn advance(&self, picks: &[usize]) -> Self {
+        let mut next = self.clone();
+        let picked = &self.cards[picks[0]];
+        let review = |next: &mut Self| {
+            next.phase = Phase::Review;
+            next.cards = vec![self.original.clone(), picked.clone().named("Your sound")];
+        };
+        match self.phase {
+            Phase::Explore if picks.len() == 2 => {
+                let other = &self.cards[picks[1]];
+                next.phase = Phase::Refine;
+                next.cards = vec![picked.clone()];
+                next.positions = vec![0];
+                for pos in [2, 4] {
+                    let settings = between(picked.settings.unwrap(), other.settings.unwrap(), pos);
+                    let v = self.process(settings);
+                    if self.acceptable(&v)
+                        && !next
+                            .cards
+                            .iter()
+                            .chain([other])
+                            .any(|c| sounds_same(&v.levels, &c.levels))
+                    {
+                        let name = if pos == 2 { &picked.name } else { &other.name };
+                        next.cards.push(
+                            v.named(&format!("Closer to {}", name.trim_start_matches("Sample "))),
+                        );
+                        next.positions.push(pos);
+                    }
+                }
+                next.cards.push(other.clone());
+                next.positions.push(6);
+            }
+            Phase::Refine => {
+                let a = self.cards[0].settings.unwrap();
+                let b = self.cards.last().unwrap().settings.unwrap();
+                let alternative = self
+                    .positions
+                    .windows(2)
+                    .map(|pair| self.process(between(a, b, (pair[0] + pair[1]) / 2)))
+                    .filter(|v| self.acceptable(v) && picked.delta(v) >= 0.75)
+                    .min_by(|x, y| picked.delta(x).total_cmp(&picked.delta(y)));
+                if let Some(v) = alternative {
+                    next.phase = Phase::Decide;
+                    next.cards = vec![picked.clone().named("Your pick"), v.named("Alternative")];
+                } else {
+                    review(&mut next)
+                }
+            }
+            _ => review(&mut next),
+        }
+        next
     }
 }
 

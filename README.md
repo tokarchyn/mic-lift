@@ -2,7 +2,7 @@
 
 Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
 and sends the same mono signal to both channels of BlackHole 2ch. Audio stays on the Mac.
-Mic Lift does not record it. While enhancement is on, BlackHole 2ch is
+Guided tuning keeps temporary takes in memory. While enhancement is on, BlackHole 2ch is
 the Mac’s microphone. Mic Lift can also mute and unmute every microphone
 on the Mac from the menu bar or a shortcut.
 
@@ -161,6 +161,25 @@ choose another source. **Stop** keeps enhancement off next time.
 Leave enhancement on and turn on **Open at Login** to start boosting at login.
 
 ## Tuning the voice
+
+Click **Tune your voice…** to find Smart settings for the selected microphone.
+If enhancement is running, your microphone still feeds BlackHole during setup.
+
+1. **Record** a few seconds of room tone, then speak normally, quietly and
+   loudly. Follow the prompts as the guide advances. Click a completed take
+   to redo it. Mic Lift keeps the takes in memory and never saves them to disk.
+2. **Compare** up to six versions of the same clip. Switch between samples
+   during playback to hear the same moment, or focus on a single section.
+   **Settings** hides or shows the numbers. Pick two favorites, then choose
+   one sound from those and any distinct settings in between.
+3. **Decide** between your pick and a small adjustment when available.
+   Compare the result with the original, then click **Apply** to save it
+   for this microphone. **Cancel** leaves your settings unchanged.
+
+Mic Lift tries up to 27 combinations of max boost, quiet floor and voice
+target. It keeps your low cut and limiter settings, skips near-duplicates,
+and rejects versions that raise steady room noise by more than 6 dB or
+need more than 3 dB of peak limiting. Fewer choices can mean fewer steps.
 
 - **Smart** uses the input level after the optional filter. Below the
   quiet floor (default −55 dBFS), extra gain fades to zero. Boost fades
