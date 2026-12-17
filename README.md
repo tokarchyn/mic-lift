@@ -1,4 +1,4 @@
-# Mic Lift 1.3
+# Mic Lift 1.4
 
 Mic Lift boosts a RØDE Wireless GO RX microphone and sends the same mono
 signal to both channels of BlackHole 2ch. Audio stays on the Mac.
@@ -6,18 +6,23 @@ Mic Lift does not record it or change the default audio devices.
 
 ## Build and test
 
-On macOS 14 or later with Xcode Command Line Tools, run these commands
-from the repository root.
+Mic Lift is a Rust menu bar app for macOS 14 or later. It uses AppKit,
+Core Audio and AVFoundation through Rust bindings. Install a current stable
+Rust toolchain with Cargo and the Xcode Command Line Tools, then run
+these commands from the repository root.
 
 ```sh
 ./build.sh
 ./test.sh
 ```
 
-The build creates and verifies an ad hoc signature on `build/1.3/Mic Lift.app`.
+The build creates and verifies an ad hoc signature on `build/1.4/Mic Lift.app`.
 The tests generate samples in memory to check gain, peak limiting, clock
 drift and stereo buffer layouts at 48 and 44.1 kHz. They need no audio
 devices or microphone access.
+
+To check connected devices and formats without starting audio, run
+`"build/1.4/Mic Lift.app/Contents/MacOS/MicLift" --check`.
 
 ## Use with Wireless GO (Gen 3)
 
@@ -27,15 +32,35 @@ devices or microphone access.
 2. Connect the RX over USB and power on the receiver and transmitter.
    For one microphone, use Merged mode. The RX needs 48 kHz stereo.
    BlackHole 2ch supports 48 or 44.1 kHz in Mic Lift.
-3. Open `build/1.3/Mic Lift.app`, click **Start** and allow microphone access.
+3. Quit any earlier copy of Mic Lift. Move `build/1.4/Mic Lift.app` to
+   the folder where you want to keep it, open it, click **Start** and
+   allow microphone access.
    Select **BlackHole 2ch** as the microphone in your calling app.
 4. Leave **Smart** on and start with **Max boost** at +15.6 dB.
    During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
    above that reading, then speak softly. Lower the floor if quiet words
    need more lift. Raise it if room noise gets boosted.
 
-Keep Mic Lift running during the call. Click **Stop** or quit when done.
-Run only one version at a time to avoid mixing two copies in BlackHole.
+## Menu bar and autostart
+
+Closing the window keeps Mic Lift running, including any live audio.
+Click the microphone in the menu bar to see the current status, start or
+stop audio, show the controls again, or quit. A filled microphone means
+audio is live. A slashed microphone means capture is off.
+
+The menu has two independent options, both off by default.
+
+- **Open at Login** uses the [macOS login item service](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp)
+  to launch Mic Lift when you sign in. If the menu says **Approve Open at Login…**,
+  click it and allow Mic Lift in System Settings.
+- **Start Audio on Launch** starts the microphone whenever Mic Lift opens.
+  When startup succeeds, the controls stay hidden. If the receiver or
+  BlackHole is unavailable, the window shows the issue. Correct it and
+  press **Start**.
+
+Enable both to start boosting at login. **Stop Audio** ends capture for
+the current session. Turn off **Start Audio on Launch** to keep the mic
+off next time.
 
 ## Tuning the voice
 
@@ -57,7 +82,8 @@ Run only one version at a time to avoid mixing two copies in BlackHole.
   (default −2). When unchecked, a 0 dBFS overload guard remains.
   If reduction is constant, lower the gain or voice target.
 
-**Reset** restores the launch defaults. Controls last for this session.
+**Reset** restores the audio defaults. Audio controls last for this session.
+The two startup options persist across launches.
 The Wireless GO receiver’s 3.5 mm output gain does not affect USB.
 If using transmitter GainAssist, compare Manual and Smart before adding
 more automatic processing.

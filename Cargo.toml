@@ -1,0 +1,27 @@
+[package]
+name = "mic-lift"
+version = "1.4.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rtrb = "0.3"
+block2 = "0.6"
+objc2 = "0.6"
+crossbeam-utils = "0.8"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication",
+    "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSFont",
+    "NSGraphics", "NSImage", "NSLevelIndicator", "NSLevelIndicatorCell", "NSMenu",
+    "NSMenuItem", "NSResponder", "NSRunningApplication", "NSSegmentedCell",
+    "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton",
+    "NSStatusItem", "NSText", "NSTextField", "NSView", "NSWindow",
+] }
+objc2-foundation = "0.3"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-service-management = "0.3"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+
+[profile.test]
+opt-level = 2
