@@ -56,6 +56,7 @@ pub struct Panel {
     window: Retained<NSWindow>,
     pub status: Label,
     pub start: Retained<NSButton>,
+    pub microphone: Retained<NSPopUpButton>,
     input: Meter,
     output: Meter,
     mode: Retained<NSSegmentedControl>,
@@ -82,7 +83,7 @@ impl Panel {
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
-                rect(0., 0., 568., 652.),
+                rect(0., 0., 568., 700.),
                 style,
                 NSBackingStoreType::Buffered,
                 false,
@@ -183,13 +184,24 @@ impl Panel {
         label(
             "Wireless GO RX    →    BlackHole 2ch",
             26.,
-            602.,
+            650.,
             516.,
             19.,
             true,
         );
-        let status = label("", 26., 574., 516., 13., false);
+        let status = label("", 26., 622., 516., 13., false);
         status.setTextColor(Some(&mint()));
+        label("Mac microphone", 26., 579., 131., 14., true);
+        let microphone = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(mtm),
+            rect(157., 577., 387., 26.),
+            false,
+        );
+        microphone.setAccessibilityLabel(Some(ns_string!("Mac microphone")));
+        microphone.setToolTip(Some(ns_string!(
+            "Sets the default microphone for every app on this Mac."
+        )));
+        view.addSubview(&microphone);
         let input = meter("Receiver input", 520.);
         let output = meter("Boosted output", 465.);
         label("Voice gain", 26., 395., 230., 17., true);
@@ -263,6 +275,7 @@ impl Panel {
             window,
             status,
             start,
+            microphone,
             input,
             output,
             mode,

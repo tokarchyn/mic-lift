@@ -13,6 +13,7 @@ pub struct Tray {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
     toggle: Retained<NSMenuItem>,
+    pub microphones: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
     automatic: Retained<NSMenuItem>,
 }
@@ -43,6 +44,9 @@ impl Tray {
         let toggle = add("Start Audio", Some(sel!(toggle:)));
         add("Show Mic Lift", Some(sel!(show:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let microphones = NSMenu::new(mtm);
+        add("Mac Microphone", None).setSubmenu(Some(&microphones));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login = add("Open at Login", Some(sel!(login:)));
         let automatic = add("Start Audio on Launch", Some(sel!(automatic:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -52,6 +56,7 @@ impl Tray {
             item,
             status,
             toggle,
+            microphones,
             login,
             automatic,
         }

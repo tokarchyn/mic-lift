@@ -45,6 +45,7 @@ version = "1.4.0"
 dependencies = [
  "block2",
  "crossbeam-utils",
+ "dispatch2",
  "objc2",
  "objc2-app-kit",
  "objc2-av-foundation",

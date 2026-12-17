@@ -7,9 +7,9 @@ mod tray;
 
 use audio::Pipe;
 use block2::RcBlock;
-use devices::Route;
+use devices::{Microphone, Route};
 use objc2::{
-    DefinedClass, MainThreadOnly, define_class, msg_send,
+    DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, autoreleasepool},
     runtime::{AnyObject, Bool, ProtocolObject},
     sel,
@@ -46,6 +46,9 @@ define_class!(
         fn launched(&self, _: &NSNotification) {
             self.ivars().panel.get_or_init(|| Panel::new(self));
             self.ivars().tray.get_or_init(|| Tray::new(self));
+            self.show_microphones();
+            let app = self.retain();
+            devices::watch_microphones(move || app.show_microphones());
             if tray::auto_audio() {
                 self.begin();
             } else {
@@ -87,6 +90,17 @@ define_class!(
 
         #[unsafe(method(automatic:))]
         fn automatic(&self, _: &AnyObject) { self.tray().toggle_auto_audio(); }
+
+        #[unsafe(method(microphone:))]
+        fn microphone(&self, item: &NSMenuItem) {
+            if let Err(code) = devices::set_system_microphone(item.tag() as u32) {
+                let alert = NSAlert::new(self.mtm());
+                alert.setMessageText(ns_string!("Couldn’t switch the Mac microphone"));
+                alert.setInformativeText(&NSString::from_str(&format!("Core Audio error {code}.")));
+                alert.runModal();
+            }
+            self.show_microphones();
+        }
 
         #[unsafe(method(reset:))]
         fn reset(&self, _: &AnyObject) {
@@ -138,6 +152,41 @@ impl App {
     }
     fn tray(&self) -> &Tray {
         self.ivars().tray.get().unwrap()
+    }
+
+    fn show_microphones(&self) {
+        let microphones = devices::microphones();
+        let current = devices::system_microphone();
+        self.list_microphones(&self.tray().microphones, &microphones, current);
+        let popup = &self.panel().microphone;
+        if let Some(menu) = popup.menu() {
+            self.list_microphones(&menu, &microphones, current);
+        }
+        if !current.is_some_and(|id| popup.selectItemWithTag(id as isize)) {
+            popup.selectItemAtIndex(if microphones.is_empty() { 0 } else { -1 });
+        }
+        popup.setEnabled(!microphones.is_empty());
+    }
+
+    fn list_microphones(&self, menu: &NSMenu, microphones: &[Microphone], current: Option<u32>) {
+        menu.removeAllItems();
+        menu.setAutoenablesItems(false);
+        let add = |title: &str, action| unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                action,
+                ns_string!(""),
+            )
+        };
+        for microphone in microphones {
+            let item = add(&microphone.title, Some(sel!(microphone:)));
+            unsafe { item.setTarget(Some(self)) };
+            item.setTag(microphone.id as isize);
+            item.setState((current == Some(microphone.id)).into());
+        }
+        if microphones.is_empty() {
+            add("No microphones found", None).setEnabled(false);
+        }
     }
 
     fn apply(&self) {

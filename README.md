@@ -2,7 +2,8 @@
 
 Mic Lift boosts a RØDE Wireless GO RX microphone and sends the same mono
 signal to both channels of BlackHole 2ch. Audio stays on the Mac.
-Mic Lift does not record it or change the default audio devices.
+Mic Lift does not record it. It changes the Mac’s default microphone
+only when you pick one.
 
 ## Build and test
 
@@ -35,18 +36,33 @@ To check connected devices and formats without starting audio, run
 3. Quit any earlier copy of Mic Lift. Move `build/1.4/Mic Lift.app` to
    the folder where you want to keep it, open it, click **Start** and
    allow microphone access.
-   Select **BlackHole 2ch** as the microphone in your calling app.
+   Select **BlackHole 2ch** as the microphone in your calling app, or
+   pick it under **Mac microphone** to use it in every app that follows
+   the Mac’s default microphone.
 4. Leave **Smart** on and start with **Max boost** at +15.6 dB.
    During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
    above that reading, then speak softly. Lower the floor if quiet words
    need more lift. Raise it if room noise gets boosted.
 
-## Menu bar and autostart
+## Menu bar
 
 Closing the window keeps Mic Lift running, including any live audio.
 Click the microphone in the menu bar to see the current status, start or
-stop audio, show the controls again, or quit. A filled microphone means
-audio is live. A slashed microphone means capture is off.
+stop audio, show the controls again, switch the Mac microphone, or quit.
+A filled microphone means audio is live. A slashed microphone means
+capture is off.
+
+## Mac microphone
+
+**Mac microphone** in the window and **Mac Microphone** in the menu bar
+set the default input device for the whole Mac, the same setting as
+System Settings → Sound → Input. Apps that use the default microphone
+switch with it. Apps where you chose a specific microphone keep their
+choice. Pick **BlackHole 2ch** to send the boosted mic to every app that
+uses the Mac microphone. Both lists update when you connect a device or
+change the input elsewhere.
+
+## Startup options
 
 The menu has two independent options, both off by default.
 

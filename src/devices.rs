@@ -1,3 +1,5 @@
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
@@ -37,43 +39,108 @@ unsafe fn property<T>(device: u32, key: u32, scope: u32) -> Option<T> {
     }
 }
 
-fn devices() -> Vec<u32> {
-    let mut addr = address(kAudioHardwarePropertyDevices, GLOBAL);
+fn size(id: u32, key: u32, scope: u32) -> u32 {
     let mut bytes = 0;
-    unsafe {
-        if AudioObjectGetPropertyDataSize(
-            SYSTEM,
-            NonNull::from(&mut addr),
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            id,
+            NonNull::from(&mut address(key, scope)),
             0,
             ptr::null(),
             NonNull::from(&mut bytes),
-        ) != 0
-            || bytes == 0
-        {
-            return vec![];
-        }
-        let mut ids = vec![0u32; bytes.div_ceil(4) as usize];
-        if AudioObjectGetPropertyData(
+        )
+    };
+    if status == 0 { bytes } else { 0 }
+}
+
+fn devices() -> Vec<u32> {
+    let mut bytes = size(SYSTEM, kAudioHardwarePropertyDevices, GLOBAL);
+    if bytes == 0 {
+        return vec![];
+    }
+    let mut ids = vec![0u32; bytes.div_ceil(4) as usize];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
             SYSTEM,
-            NonNull::from(&mut addr),
+            NonNull::from(&mut address(kAudioHardwarePropertyDevices, GLOBAL)),
             0,
             ptr::null(),
             NonNull::from(&mut bytes),
             NonNull::from(&mut ids[0]).cast(),
-        ) != 0
-        {
-            return vec![];
-        }
-        ids.truncate(bytes as usize / 4);
-        ids
+        )
+    };
+    if status != 0 {
+        return vec![];
     }
+    ids.truncate(bytes as usize / 4);
+    ids
 }
 
-fn name(id: u32) -> Option<String> {
+fn title(id: u32) -> Option<String> {
     // HAL returns a retained CFString, toll-free bridged to NSString.
     let raw = unsafe { property::<*mut NSString>(id, kAudioObjectPropertyName, GLOBAL)? };
     let value = unsafe { Retained::from_raw(raw)? };
-    Some(value.to_string().trim().to_lowercase().replace('ø', "o"))
+    Some(value.to_string().trim().to_owned())
+}
+
+fn name(id: u32) -> Option<String> {
+    Some(title(id)?.to_lowercase().replace('ø', "o"))
+}
+
+pub struct Microphone {
+    pub id: u32,
+    pub title: String,
+}
+
+pub fn microphones() -> Vec<Microphone> {
+    let input = kAudioObjectPropertyScopeInput;
+    let mut list: Vec<_> = devices()
+        .into_iter()
+        .filter(|&id| size(id, kAudioDevicePropertyStreams, input) > 0)
+        .filter(|&id| {
+            unsafe { property::<u32>(id, kAudioDevicePropertyDeviceCanBeDefaultDevice, input) }
+                .is_some_and(|allowed| allowed != 0)
+        })
+        .filter_map(|id| Some(Microphone { id, title: title(id)? }))
+        .collect();
+    list.sort_by_cached_key(|mic| mic.title.to_lowercase());
+    list
+}
+
+pub fn system_microphone() -> Option<u32> {
+    unsafe { property::<u32>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, GLOBAL) }
+        .filter(|&id| id != kAudioObjectUnknown)
+}
+
+pub fn set_system_microphone(mut id: u32) -> Result<(), i32> {
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            SYSTEM,
+            NonNull::from(&mut address(kAudioHardwarePropertyDefaultInputDevice, GLOBAL)),
+            0,
+            ptr::null(),
+            size_of::<u32>() as u32,
+            NonNull::from(&mut id).cast(),
+        )
+    };
+    if status == 0 { Ok(()) } else { Err(status) }
+}
+
+pub fn watch_microphones(changed: impl Fn() + 'static) {
+    let block = RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| changed());
+    for key in [
+        kAudioHardwarePropertyDevices,
+        kAudioHardwarePropertyDefaultInputDevice,
+    ] {
+        unsafe {
+            AudioObjectAddPropertyListenerBlock(
+                SYSTEM,
+                NonNull::from(&mut address(key, GLOBAL)),
+                Some(DispatchQueue::main()),
+                RcBlock::as_ptr(&block),
+            );
+        }
+    }
 }
 
 fn stereo(id: u32, scope: u32, rate: f64) -> bool {
