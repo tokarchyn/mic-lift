@@ -78,8 +78,9 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 pub const WIDTH: f64 = 680.;
 pub const HEIGHT: f64 = 624.;
 pub const MARGIN: f64 = 28.;
-pub const FOOTER_ROW: f64 = HEIGHT - 32.;
-pub const FOOTER_RULE: f64 = HEIGHT - 64.;
+const FOOTER_HEIGHT: f64 = 72.;
+pub const FOOTER_ROW: f64 = HEIGHT - FOOTER_HEIGHT / 2.;
+const FOOTER_RULE: f64 = HEIGHT - FOOTER_HEIGHT;
 const CONTROL_X: f64 = 180.;
 const READOUT_WIDTH: f64 = 93.;
 const READOUT_X: f64 = WIDTH - MARGIN - READOUT_WIDTH;
@@ -188,7 +189,7 @@ impl Slider {
 
 pub struct Panel {
     window: Retained<NSWindow>,
-    root: Retained<NSVisualEffectView>,
+    root: Retained<NSView>,
     home: Retained<NSView>,
     status: Label,
     start: Retained<NSButton>,
@@ -243,16 +244,18 @@ impl Panel {
         window.setAppearance(
             NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
         );
-        window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
-        let root = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), bounds);
-        root.setMaterial(NSVisualEffectMaterial::HUDWindow);
-        root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        root.setState(NSVisualEffectState::Active);
+        window.setOpaque(true);
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            32. / 255.,
+            32. / 255.,
+            34. / 255.,
+            1.,
+        )));
+        let root = NSView::initWithFrame(NSView::alloc(mtm), bounds);
         window.setContentView(Some(&root));
         window.layoutIfNeeded();
         let title_row = title_row(&root);
-        // The home screen and setup share the same glass, title and action bar.
+        // The home screen and setup share the same title and action bar.
         let surface = |view: &NSView, frame, color: &NSColor, radius| {
             let fill = NSBox::new(mtm);
             fill.setBoxType(NSBoxType::Custom);
@@ -265,14 +268,8 @@ impl Panel {
         };
         surface(
             &root,
-            bounds,
-            &NSColor::colorWithSRGBRed_green_blue_alpha(0.025, 0.025, 0.04, 0.48),
-            0.,
-        );
-        surface(
-            &root,
-            rect(0., 0., WIDTH, 64.),
-            &NSColor::colorWithWhite_alpha(1., 0.035),
+            rect(0., 0., WIDTH, FOOTER_HEIGHT),
+            &NSColor::colorWithSRGBRed_green_blue_alpha(41. / 255., 41. / 255., 44. / 255., 1.),
             0.,
         );
         // Mirror the top edge across the native traffic lights.
@@ -593,7 +590,11 @@ impl Panel {
                 mtm,
             )
         };
-        surface(rect(START_X, 15., START_WIDTH, 34.), &accent(), 9.);
+        surface(
+            rect(START_X, (FOOTER_HEIGHT - 34.) / 2., START_WIDTH, 34.),
+            &accent(),
+            9.,
+        );
         start.setBordered(false);
         start.setImagePosition(NSCellImagePosition::ImageLeft);
         start.setImageHugsTitle(true);
@@ -807,8 +808,12 @@ impl Panel {
         };
         self.status.setTextColor(Some(&color));
         let height = self.status.fittingSize().height;
-        self.status
-            .setFrame(rect(MARGIN, 32. - height * 0.5, STATUS_WIDTH, height));
+        self.status.setFrame(rect(
+            MARGIN,
+            (FOOTER_HEIGHT - height) / 2.,
+            STATUS_WIDTH,
+            height,
+        ));
         self.start.setEnabled(!pending);
         self.start.setTitle(if on {
             ns_string!("Stop")
