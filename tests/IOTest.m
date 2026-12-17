@@ -8,7 +8,9 @@ int main(void){
     for(int freq=0;freq<2;freq++){
     outRate=freq?44100:48000;
     for(int planar=0;planar<=1;planar++){
-      prepare(&dsp,powf(10,15.6/20),768);
+      for(int smart=0;smart<=1;smart++){
+      prepare(&dsp,smart?0:15.6f,768,outRate);
+      if(smart)applyControls((Controls){.smart=true,.boost=15.6f,.floor=-55,.goal=-12,.peak=-2});
       float a[512],b[512],l[256],r[256];
       AudioBufferList *in=calloc(1,sizeof(AudioBufferList)+sizeof(AudioBuffer)),*out=calloc(1,sizeof(AudioBufferList)+sizeof(AudioBuffer));
       in->mNumberBuffers=out->mNumberBuffers=planar?2:1;
@@ -35,9 +37,10 @@ int main(void){
            if(fabsf(y)>.79)valid++;
         }
       }
-      printf("%s IO: +%.2f dB; limited peak %.2f dBFS; overruns %u; underruns %u\n",planar?"planar":"interleaved",decibel(peak/.05f),decibel(dsp.outputPeak),dsp.overruns,dsp.underruns);
+      printf("%.0f Hz %s %s IO: +%.2f dB; limited peak %.2f dBFS; overruns %u; underruns %u\n",outRate,smart?"smart":"manual",planar?"planar":"interleaved",decibel(peak/.05f),decibel(dsp.outputPeak),dsp.overruns,dsp.underruns);
       assert(valid>0&&fabs(decibel(peak/.05f)-15.6)<.01&&!dsp.overruns&&!dsp.underruns);
       free(in);free(out);
+      }
     }
   }}return 0;
 }

@@ -92,12 +92,29 @@ static NSString *locate(void) {
     if(!formatOK(mic,true)||!formatOK(bus,false)||!formatOK(bus,true))return @"Use 48 kHz stereo for both devices in Audio MIDI Setup.";
     return nil;
 }
-static NSString *openPipe(float gain) {
+typedef struct {
+    bool smart, lowCut;
+    float boost, floor, goal, peak;
+} Controls;
+
+static void applyControls(Controls c) {
+    Voice *v=&dsp.voice;
+    v->maxDB=c.boost;
+    v->floorDB=c.floor;
+    v->goalDB=c.goal;
+    v->lowCut=c.lowCut;
+    v->ceiling=amplitude(c.peak);
+    v->smart=c.smart;
+}
+
+static NSString *openPipe(Controls c) {
     NSString *msg=locate();if(msg)return msg;
     UInt32 a=512,b=512;
     get(mic,kAudioDevicePropertyBufferFrameSize,GLOBAL,&a,4);
     get(bus,kAudioDevicePropertyBufferFrameSize,GLOBAL,&b,4);
-    prepare(&dsp,gain,MIN(8192,MAX(768,MAX(a,b)*2)));
+    prepare(&dsp,c.smart?0:c.boost,MIN(8192,MAX(768,MAX(a,b)*2)),outRate);
+    applyControls(c);
+    dsp.voice.wet=c.lowCut;
     badStream=false;callbacks=0;
     OSStatus st=AudioDeviceCreateIOProcID(mic,receiveAudio,NULL,&inProc);
     if(!st)st=AudioDeviceCreateIOProcID(bus,sendAudio,NULL,&outProc);
@@ -123,11 +140,11 @@ static NSColor *mint(void){return [NSColor colorWithSRGBRed:.38 green:.87 blue:.
 @end
 @interface App : NSObject<NSApplicationDelegate>
 @property(strong) NSWindow *window;
-@property(strong) NSTextField *value,*status,*input,*output,*limit;
-@property(strong) NSButton *start;
-
-@property(strong) NSTextField *hint1,*hint2;
-@property(strong) NSSlider *slider;
+@property(strong) NSTextField *status,*input,*output,*limit,*activity,*gainLabel,*tip;
+@property(strong) NSTextField *gainValue,*floorValue,*goalValue,*peakValue;
+@property(strong) NSSegmentedControl *mode;
+@property(strong) NSButton *start,*lowCut,*limiter;
+@property(strong) NSSlider *slider,*floorSlider,*goalSlider,*peakSlider;
 @property(strong) Bar *before,*after;
 @property BOOL running;
 @property unsigned idle,previous,tick;
@@ -139,47 +156,130 @@ static NSColor *mint(void){return [NSColor colorWithSRGBRed:.38 green:.87 blue:.
     f.textColor=bold?NSColor.labelColor:NSColor.secondaryLabelColor;
     [self.window.contentView addSubview:f];return f;
 }
+-(NSTextField *)readout:(int)y {
+    NSTextField *f=[self label:@"—" x:425 y:y width:116 size:13 bold:YES];
+    f.alignment=NSTextAlignmentRight;
+    f.font=[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+    return f;
+}
+-(void)rule:(int)y {
+    NSBox *box=[[NSBox alloc] initWithFrame:NSMakeRect(26,y,515,1)];
+    box.boxType=NSBoxSeparator;
+    [self.window.contentView addSubview:box];
+}
 -(Bar*)bar:(int)y {
-    Bar*b=[[Bar alloc]initWithFrame:NSMakeRect(26,y,381,12)];b.value=-100;[self.window.contentView addSubview:b];return b;
+    Bar*b=[[Bar alloc]initWithFrame:NSMakeRect(26,y,401,12)];b.value=-100;
+    [self.window.contentView addSubview:b];return b;
+}
+-(NSSlider *)slider:(NSString *)name y:(int)y low:(double)lo high:(double)hi value:(double)value {
+    NSSlider *s=[NSSlider sliderWithValue:value minValue:lo maxValue:hi target:self action:@selector(adjust:)];
+    s.frame=NSMakeRect(160,y,263,24);s.continuous=YES;s.trackFillColor=mint();
+    s.accessibilityLabel=name;
+    [self.window.contentView addSubview:s];return s;
+}
+-(NSButton *)check:(NSString *)name y:(int)y {
+    NSButton *b=[NSButton checkboxWithTitle:name target:self action:@selector(adjust:)];
+    b.frame=NSMakeRect(24,y,139,24);
+    [self.window.contentView addSubview:b];return b;
+}
+-(void)buildPanel {
+    NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,568,652) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+    self.window=w;w.releasedWhenClosed=NO;w.title=@"Mic Lift";
+    w.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    w.backgroundColor=[NSColor colorWithSRGBRed:.09 green:.10 blue:.125 alpha:1];
+    [self label:@"Wireless GO RX    →    BlackHole 2ch" x:26 y:602 width:516 size:19 bold:YES];
+    self.status=[self label:@"Stopped  ·  No audio captured" x:26 y:574 width:516 size:13 bold:NO];
+    self.status.textColor=mint();
+    [self label:@"Receiver input" x:26 y:537 width:200 size:13 bold:YES];
+    self.before=[self bar:520];self.input=[self readout:515];
+    [self label:@"Boosted output" x:26 y:482 width:200 size:13 bold:YES];
+    self.after=[self bar:465];self.output=[self readout:460];
+    [self rule:441];
+
+    [self label:@"Voice gain" x:26 y:395 width:230 size:17 bold:YES];
+    self.mode=[NSSegmentedControl segmentedControlWithLabels:@[@"Smart",@"Manual"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(adjust:)];
+    self.mode.frame=NSMakeRect(343,394,201,30);self.mode.selectedSegment=0;
+    [w.contentView addSubview:self.mode];
+    self.gainLabel=[self label:@"Max boost" x:26 y:353 width:131 size:14 bold:YES];
+    self.slider=[self slider:@"Boost in decibels" y:353 low:0 high:60 value:15.6];
+    self.gainValue=[self readout:353];self.gainValue.textColor=mint();
+    [self label:@"Quiet floor" x:26 y:315 width:131 size:14 bold:NO];
+    self.floorSlider=[self slider:@"Quiet floor in dBFS" y:315 low:-90 high:-30 value:-55];
+    self.floorValue=[self readout:315];
+    self.floorSlider.toolTip=@"Set just above the room level during a pause. Below this level, boost fades to zero.";
+    [self label:@"Voice target" x:26 y:277 width:131 size:14 bold:NO];
+    self.goalSlider=[self slider:@"Voice target in dBFS" y:277 low:-30 high:-12 value:-18];
+    self.goalValue=[self readout:277];
+    self.goalSlider.toolTip=@"Smart gain backs off as the average signal approaches this level.";
+    self.tip=[self label:@"" x:26 y:243 width:518 size:13 bold:NO];
+    self.activity=[self label:@"" x:26 y:219 width:518 size:13 bold:NO];
+    self.activity.textColor=mint();
+    [self rule:200];
+
+    [self label:@"Filter & peaks" x:26 y:157 width:230 size:17 bold:YES];
+    self.lowCut=[self check:@"75 Hz low cut" y:158];
+    self.lowCut.frame=NSMakeRect(417,158,130,24);
+    self.lowCut.toolTip=@"Reduces low rumble. Leave off if your transmitter already filters bass.";
+    self.limiter=[self check:@"Peak limiter" y:119];
+    self.limiter.state=NSControlStateValueOn;
+    self.peakSlider=[self slider:@"Peak ceiling in dBFS" y:119 low:-12 high:-1 value:-2];
+    self.peakValue=[self readout:119];
+    self.limit=[self label:@"" x:26 y:87 width:518 size:13 bold:NO];
+    [self rule:72];
+    self.start=[NSButton buttonWithTitle:@"Start" target:self action:@selector(toggle:)];
+    self.start.frame=NSMakeRect(22,16,146,40);self.start.bezelStyle=NSBezelStyleRounded;
+    self.start.controlSize=NSControlSizeLarge;self.start.bezelColor=[NSColor colorWithSRGBRed:.06 green:.49 blue:.42 alpha:1];
+    [w.contentView addSubview:self.start];
+    [self label:@"Local audio only. Nothing is recorded." x:181 y:24 width:262 size:13 bold:NO];
+    NSButton *reset=[NSButton buttonWithTitle:@"Reset" target:self action:@selector(reset:)];
+    reset.frame=NSMakeRect(459,19,88,32);[w.contentView addSubview:reset];
+    [self adjust:nil];
 }
 -(void)applicationDidFinishLaunching:(NSNotification *)note{
-    NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,532,486) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
-    self.window=w;w.releasedWhenClosed=NO;w.title=@"Mic Lift";w.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    w.backgroundColor=[NSColor colorWithSRGBRed:.09 green:.10 blue:.125 alpha:1];
-    [self label:@"Wireless GO RX    →    BlackHole 2ch" x:26 y:435 width:490 size:19 bold:YES];
-    self.status=[self label:@"Stopped  ·  No audio captured" x:26 y:407 width:492 size:13 bold:NO];
-    self.status.textColor=mint();
-    [self label:@"Live gain" x:26 y:360 width:200 size:16 bold:YES];
-    self.value=[self label:@"" x:320 y:354 width:186 size:23 bold:YES];self.value.alignment=NSTextAlignmentRight;
-    self.slider=[NSSlider sliderWithValue:15.6 minValue:0 maxValue:24 target:self action:@selector(adjust:)];
-    self.slider.frame=NSMakeRect(24,324,484,24);self.slider.continuous=YES;self.slider.trackFillColor=mint();self.slider.accessibilityLabel=@"Boost in decibels";
-    [w.contentView addSubview:self.slider];[self adjust:nil];
-    [self label:@"Receiver input" x:26 y:285 width:200 size:13 bold:YES];
-    self.before=[self bar:267];self.input=[self label:@"—" x:410 y:262 width:96 size:13 bold:NO];self.input.alignment=NSTextAlignmentRight;
-    [self label:@"Boosted output" x:26 y:224 width:200 size:13 bold:YES];
-    self.after=[self bar:206];self.output=[self label:@"—" x:410 y:201 width:96 size:13 bold:NO];self.output.alignment=NSTextAlignmentRight;
-    self.limit=[self label:@"Peak limiter   ·   −2 dBFS" x:26 y:172 width:480 size:13 bold:NO];
-    self.hint1=[self label:@"" x:26 y:132 width:493 size:13 bold:NO];
-    self.hint2=[self label:@"" x:26 y:111 width:493 size:13 bold:NO];
-    self.start=[NSButton buttonWithTitle:@"Start" target:self action:@selector(toggle:)];
-    self.start.frame=NSMakeRect(24,39,154,38);self.start.bezelStyle=NSBezelStyleRounded;self.start.controlSize=NSControlSizeLarge;
-    self.start.bezelColor=[NSColor colorWithSRGBRed:.06 green:.49 blue:.42 alpha:1];
-    [w.contentView addSubview:self.start];
-    [self label:@"Local audio only. Nothing is recorded." x:185 y:47 width:325 size:13 bold:NO];
-    self.hint1.stringValue=@"Select BlackHole 2ch as the microphone in your app.";
-    self.hint2.stringValue=@"Keep Mac sound output on your headphones or speakers.";
+    [self buildPanel];
     self.status.stringValue=locate()?:@"Ready   ·   Press Start to enable the microphone";
-    [w center];[w makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
+    [self.window center];[self.window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];
     [NSTimer scheduledTimerWithTimeInterval:.06 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
 }
+-(void)reset:(id)sender {
+    self.mode.selectedSegment=0;self.slider.doubleValue=15.6;
+    self.floorSlider.doubleValue=-55;self.goalSlider.doubleValue=-18;
+    self.lowCut.state=NSControlStateValueOff;self.limiter.state=NSControlStateValueOn;
+    self.peakSlider.doubleValue=-2;
+    [self adjust:nil];
+}
+-(Controls)settings {
+    return (Controls){
+        .smart=self.mode.selectedSegment==0, .lowCut=self.lowCut.state==NSControlStateValueOn,
+        .boost=roundf(self.slider.floatValue*10)/10, .floor=roundf(self.floorSlider.floatValue),
+        .goal=roundf(self.goalSlider.floatValue),
+        .peak=self.limiter.state==NSControlStateValueOn?roundf(self.peakSlider.floatValue):0
+    };
+}
 -(void)adjust:(id)sender{
-    float gain=roundf(self.slider.floatValue*10)/10;
-    self.value.stringValue=[NSString stringWithFormat:@"+%.1f dB",gain];
-    if(self.running)dsp.target=powf(10,gain/20);
+    // Do not carry a large automatic gain allowance into fixed-gain mode.
+    if(sender==self.mode && self.mode.selectedSegment==1 && self.slider.floatValue>24)
+        self.slider.doubleValue=15.6;
+    Controls c=[self settings];
+    self.gainLabel.stringValue=c.smart?@"Max boost":@"Fixed boost";
+    self.gainValue.stringValue=[NSString stringWithFormat:@"+%.1f dB",c.boost];
+    self.floorSlider.enabled=self.goalSlider.enabled=c.smart;
+    self.floorValue.stringValue=c.smart?[NSString stringWithFormat:@"%.0f dBFS",c.floor]:@"—";
+    self.goalValue.stringValue=c.smart?[NSString stringWithFormat:@"%.0f dBFS",c.goal]:@"—";
+    self.peakSlider.enabled=c.peak<0;
+    self.peakValue.stringValue=[NSString stringWithFormat:@"%.0f dBFS",c.peak];
+    self.tip.stringValue=c.smart?@"Set the floor just above room noise. Loud voices get less boost.":
+        (c.boost>24?@"High fixed gain also amplifies room noise and may cause heavy limiting.":@"Fixed gain boosts quiet sounds and loud voices equally.");
+    self.tip.textColor=(!c.smart&&c.boost>24)?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
+    if(self.running)applyControls(c);
+    else {
+        self.activity.stringValue=@"Choose BlackHole 2ch as the microphone in your app.";
+        self.limit.stringValue=c.peak<0?@"Limits sudden peaks. Keep Mac output on speakers or headphones.":@"Only the 0 dBFS overload guard is active.";
+    }
 }
 -(void)halt:(NSString*)message{
     self.running=NO;closePipe();self.start.title=@"Start";self.status.stringValue=message;
-    self.limit.stringValue=@"Peak limiter   ·   −2 dBFS";
+    [self adjust:nil];
     self.input.stringValue=@"—";self.output.stringValue=@"—";
     self.before.value=self.after.value=-100;[self.before setNeedsDisplay:YES];[self.after setNeedsDisplay:YES];
 }
@@ -191,7 +291,7 @@ static NSColor *mint(void){return [NSColor colorWithSRGBRed:.38 green:.87 blue:.
         dispatch_async(dispatch_get_main_queue(),^{
             self.start.enabled=YES;
             if(!granted){self.status.stringValue=@"Allow Mic Lift in Privacy & Security → Microphone.";return;}
-            NSString *err=openPipe(powf(10,roundf(self.slider.floatValue*10)/200));
+            NSString *err=openPipe([self settings]);
             if(err){self.status.stringValue=err;return;}
             self.running=YES; self.start.title=@"Stop";self.status.stringValue=[NSString stringWithFormat:@"Live   ·   %g kHz   ·   BlackHole 2ch",outRate/1000];self.previous=self.idle=0;
         });
@@ -209,7 +309,12 @@ static NSColor *mint(void){return [NSColor colorWithSRGBRed:.38 green:.87 blue:.
     [self.before setNeedsDisplay:YES];[self.after setNeedsDisplay:YES];
     self.input.stringValue=self.before.value< -80?@"—":[NSString stringWithFormat:@"%.1f dBFS",self.before.value];
     self.output.stringValue=self.after.value< -80?@"—":[NSString stringWithFormat:@"%.1f dBFS",self.after.value];
-    self.limit.stringValue=lim>.15?[NSString stringWithFormat:@"Peak limiter   ·   %.1f dB reduction",lim]:@"Peak limiter   ·   −2 dBFS";
+    Voice *v=&dsp.voice;
+    float rms=v->rmsDB;
+    NSString *level=rms < -95?@"< −95":[NSString stringWithFormat:@"%.0f",rms];
+    self.activity.stringValue=[NSString stringWithFormat:@"Input RMS  %@ dBFS     ·     Applied boost  +%.1f dB",level,(double)v->appliedDB];
+    NSString *kind=self.peakSlider.enabled?@"Peak limiter":@"0 dBFS overload guard";
+    self.limit.stringValue=[NSString stringWithFormat:@"%@   ·   %.1f dB reduction",kind,lim];
 }
 -(BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{return YES;}
 -(void)applicationWillTerminate:(NSNotification*)n{closePipe();}

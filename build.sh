@@ -2,7 +2,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-bundle="build/Mic Lift.app"
+version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+bundle="build/$version/Mic Lift.app"
 mkdir -p "$bundle/Contents/MacOS"
 plutil -lint Info.plist
 cp Info.plist "$bundle/Contents/Info.plist"

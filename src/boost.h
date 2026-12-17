@@ -4,23 +4,26 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
+#include "voice.h"
 
 // One writer, one reader. A short buffer accommodates the two device clocks.
 #define CAP 32768
 #define MASK (CAP-1)
 #define LOOK 192
-#define CEILING 0.79432823f
+
 typedef struct {
     float q[CAP], samples[LOOK], peaks[LOOK+1];
     unsigned times[LOOK+1],head,tail,t,fill;
     _Atomic unsigned w,r,overruns,underruns;
-    _Atomic float target, inputPeak, outputPeak, reduction;
+    _Atomic float inputPeak, outputPeak, reduction;
     double phase, drift;
-    float gain,lim;
+    Voice voice;
+    float lim;
     bool primed;
 } Lift;
-static inline void prepare(Lift *p,float g, unsigned fill) {
-    memset(p,0,sizeof *p);p->gain=g;p->lim=1;p->fill=fill;atomic_store(&p->target,g);
+static inline void prepare(Lift *p,float gainDB, unsigned fill, double rate) {
+    memset(p,0,sizeof *p);p->lim=1;p->fill=fill;
+    initVoice(&p->voice,rate,gainDB);
 }
 static inline void push(Lift *p,float a) {
     unsigned w=atomic_load_explicit(&p->w,memory_order_relaxed);
@@ -35,8 +38,7 @@ static inline void seen(_Atomic float *v,float f) {
 // Peak protection with a 4 ms delay. A rolling maximum keeps gain at or
 // below the required ceiling until the peak has passed. Release ~120 ms.
 static inline float amplify(Lift *p,float a) {
-    p->gain+=(atomic_load_explicit(&p->target,memory_order_relaxed)-p->gain)*.002f;
-    float u=a*p->gain, pk=fabsf(u);
+    float u=voiceSample(&p->voice,a), pk=fabsf(u);
     unsigned t=p->t++, slot=t%LOOK;
     float old=p->samples[slot];p->samples[slot]=u;
     unsigned h=p->head,e=p->tail;
@@ -45,7 +47,8 @@ static inline float amplify(Lift *p,float a) {
     p->peaks[e%(LOOK+1)]=pk;p->times[e%(LOOK+1)]=t;
     p->head=h;p->tail=e+1;
     float maxpk=fmaxf(p->peaks[h%(LOOK+1)],fabsf(old));
-    float need=maxpk>CEILING?CEILING/maxpk:1;
+    float ceiling=atomic_load_explicit(&p->voice.ceiling,memory_order_relaxed);
+    float need=maxpk>ceiling?ceiling/maxpk:1;
     p->lim=fminf(need,p->lim+(1-p->lim)*.0001736f);
     float y=old*p->lim;
     seen(&p->inputPeak,fabsf(a));seen(&p->outputPeak,fabsf(y));seen(&p->reduction,1-p->lim);

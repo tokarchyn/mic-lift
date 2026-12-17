@@ -3,8 +3,8 @@
 #include <assert.h>
 static Lift d;
 int main(void){
- float g=powf(10,15.6/20);
- prepare(&d,g,1024);
+ const float CEILING=amplitude(-2);
+ prepare(&d,15.6f,1024,48000);
  // Check the lookahead delay and both polarities of an isolated peak.
  for(int i=0;i<2*LOOK+2;i++){
    float x=i==0?1.f:(i==LOOK+1?-1.f:0.f);
@@ -13,7 +13,7 @@ int main(void){
    assert(isfinite(y)&&fabsf(y-expected)<.00001f);
  }
  for(int ratio=-1;ratio<=1;ratio++){
-   prepare(&d,g,1024);double phase=0;unsigned received=0;
+   prepare(&d,15.6f,1024,48000);double phase=0;unsigned received=0;
    for(int i=0;i<8000;i++){
       phase+=512*(1+ratio*.0003);
       while(phase>=256){
