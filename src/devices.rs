@@ -9,6 +9,7 @@ use std::ptr::{self, NonNull};
 
 const SYSTEM: u32 = kAudioObjectSystemObject as u32;
 const GLOBAL: u32 = kAudioObjectPropertyScopeGlobal;
+const INPUT: u32 = kAudioObjectPropertyScopeInput;
 
 fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -112,12 +113,11 @@ pub struct Microphone {
 }
 
 pub fn microphones() -> Vec<Microphone> {
-    let input = kAudioObjectPropertyScopeInput;
     let mut list: Vec<_> = devices()
         .into_iter()
-        .filter(|&id| size(id, kAudioDevicePropertyStreams, input) > 0)
+        .filter(|&id| size(id, kAudioDevicePropertyStreams, INPUT) > 0)
         .filter(|&id| {
-            unsafe { property::<u32>(id, kAudioDevicePropertyDeviceCanBeDefaultDevice, input) }
+            unsafe { property::<u32>(id, kAudioDevicePropertyDeviceCanBeDefaultDevice, INPUT) }
                 .is_some_and(|allowed| allowed != 0)
         })
         .filter_map(|id| Some(Microphone { id, title: title(id)? }))
@@ -140,40 +140,79 @@ pub fn source(chosen: Option<&str>) -> Option<u32> {
     }
 }
 
+pub fn bus() -> Option<u32> {
+    devices().into_iter().find(|&id| is_bus(id))
+}
+
 pub fn system_microphone() -> Option<u32> {
     unsafe { property::<u32>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, GLOBAL) }
         .filter(|&id| id != kAudioObjectUnknown)
 }
 
-pub fn set_system_microphone(mut id: u32) -> Result<(), i32> {
+fn set_u32(id: u32, key: u32, scope: u32, mut value: u32) -> Result<(), i32> {
     let status = unsafe {
         AudioObjectSetPropertyData(
-            SYSTEM,
-            NonNull::from(&mut address(kAudioHardwarePropertyDefaultInputDevice, GLOBAL)),
+            id,
+            NonNull::from(&mut address(key, scope)),
             0,
             ptr::null(),
             size_of::<u32>() as u32,
-            NonNull::from(&mut id).cast(),
+            NonNull::from(&mut value).cast(),
         )
     };
     if status == 0 { Ok(()) } else { Err(status) }
 }
 
-pub fn watch_microphones(changed: impl Fn() + 'static) {
+pub fn set_system_microphone(id: u32) -> Result<(), i32> {
+    set_u32(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, GLOBAL, id)
+}
+
+pub fn can_mute(id: u32) -> bool {
+    let mut mute = address(kAudioDevicePropertyMute, INPUT);
+    let mut settable = 0;
+    unsafe {
+        AudioObjectHasProperty(id, NonNull::from(&mut mute))
+            && AudioObjectIsPropertySettable(
+                id,
+                NonNull::from(&mut mute),
+                NonNull::from(&mut settable),
+            ) == 0
+            && settable != 0
+    }
+}
+
+pub fn is_muted(id: u32) -> Option<bool> {
+    unsafe { property::<u32>(id, kAudioDevicePropertyMute, INPUT) }.map(|value| value != 0)
+}
+
+pub fn set_muted(id: u32, muted: bool) -> Result<(), i32> {
+    set_u32(id, kAudioDevicePropertyMute, INPUT, muted.into())
+}
+
+fn listen(id: u32, keys: &[(u32, u32)], changed: impl Fn() + 'static) {
     let block = RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| changed());
-    for key in [
-        kAudioHardwarePropertyDevices,
-        kAudioHardwarePropertyDefaultInputDevice,
-    ] {
+    for &(key, scope) in keys {
         unsafe {
             AudioObjectAddPropertyListenerBlock(
-                SYSTEM,
-                NonNull::from(&mut address(key, GLOBAL)),
+                id,
+                NonNull::from(&mut address(key, scope)),
                 Some(DispatchQueue::main()),
                 RcBlock::as_ptr(&block),
             );
         }
     }
+}
+
+pub fn watch_microphones(changed: impl Fn() + 'static) {
+    let keys = [
+        (kAudioHardwarePropertyDevices, GLOBAL),
+        (kAudioHardwarePropertyDefaultInputDevice, GLOBAL),
+    ];
+    listen(SYSTEM, &keys, changed);
+}
+
+pub fn watch_mute(id: u32, changed: impl Fn() + 'static) {
+    listen(id, &[(kAudioDevicePropertyMute, INPUT)], changed);
 }
 
 fn float_format(id: u32, scope: u32) -> Option<AudioStreamBasicDescription> {
@@ -193,7 +232,7 @@ fn stereo(id: u32, scope: u32, rate: f64) -> bool {
 }
 
 fn mono_or_stereo_input_rate(id: u32) -> Option<f64> {
-    float_format(id, kAudioObjectPropertyScopeInput)
+    float_format(id, INPUT)
         .filter(|f| {
             matches!(f.mChannelsPerFrame, 1 | 2) && (8000.0..=192000.0).contains(&f.mSampleRate)
         })
@@ -231,10 +270,7 @@ impl Route {
         } else {
             "Choose a source microphone."
         })?;
-        let bus = devices()
-            .into_iter()
-            .find(|&id| is_bus(id))
-            .ok_or("BlackHole 2ch unavailable. Check installation and restart the Mac.")?;
+        let bus = bus().ok_or("BlackHole 2ch unavailable. Check installation and restart the Mac.")?;
         let rate = unsafe { property::<f64>(bus, kAudioDevicePropertyNominalSampleRate, GLOBAL) }
             .filter(|&r| r == 48000.0 || r == 44100.0)
             .ok_or("Set BlackHole 2ch to 48 or 44.1 kHz in Audio MIDI Setup.")?;
@@ -268,7 +304,7 @@ impl Route {
         if mono_or_stereo_input_rate(self.mic) != Some(self.mic_rate) {
             return Err("Source microphone format changed. Press Start to continue.");
         }
-        if !stereo(self.bus, kAudioObjectPropertyScopeInput, self.rate)
+        if !stereo(self.bus, INPUT, self.rate)
             || !stereo(self.bus, kAudioObjectPropertyScopeOutput, self.rate)
         {
             return Err("Set BlackHole 2ch to stereo in Audio MIDI Setup.");

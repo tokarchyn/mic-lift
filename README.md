@@ -2,8 +2,9 @@
 
 Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
 and sends the same mono signal to both channels of BlackHole 2ch. Audio stays on the Mac.
-Mic Lift does not record it. It changes the Mac’s default microphone
-only when you pick one.
+Mic Lift does not record it. While enhancement is on, BlackHole 2ch is
+the Mac’s microphone. Mic Lift can also mute and unmute every microphone
+on the Mac from the menu bar or a shortcut.
 
 ## Build and test
 
@@ -54,9 +55,9 @@ only one runs at a time.
 3. Run `./install.sh`. It quits any earlier copy of Mic Lift, installs
    `/Applications/Mic Lift.app` and opens it. Click **Start** and allow
    microphone access.
-   Select **BlackHole 2ch** as the microphone in your calling app, or
-   pick it under **Mac microphone** to use it in every app that follows
-   the Mac’s default microphone.
+   Mic Lift makes **BlackHole 2ch** the Mac microphone, so every app
+   that follows the Mac’s default microphone hears the boosted voice.
+   In apps where you chose a specific microphone, select **BlackHole 2ch**.
 4. Leave **Smart** on and start with **Max boost** at +15.6 dB.
    During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
    above that reading, then speak softly. Lower the floor if quiet words
@@ -65,11 +66,55 @@ only one runs at a time.
 ## Menu bar
 
 Closing the window keeps Mic Lift running, including any live audio.
-Click the menu bar icon to see the current status, start or
-stop audio, show the controls again, switch the source or Mac microphone,
-or quit.
-A waveform means audio is live. A slashed microphone means
-capture is off.
+Click the menu bar icon to show the window and see the current status.
+The rest of the menu has three sections:
+
+- **Mute All Microphones** and **Ignored Microphones**. While microphones
+  are muted, a line under the first item lists any that are still on
+  because they can’t be muted.
+- **Enhancement** and, while enhancement is on, **Source Microphone**.
+- **Mac Microphone**.
+
+**Mute All Microphones**, **Enhancement** and **Open at Login** keep their
+names and show a checkmark while they are on. Choose one to turn it on or off.
+
+The icon is always a waveform:
+
+- **Plain, with a slash:** microphones are muted.
+- **Red:** microphones are on.
+- **Sparkle in the corner:** enhancement is on and Mic Lift is boosting your voice.
+- **Red with an exclamation mark:** you muted all microphones, but some
+  can’t be muted and are still on. The menu lists them. Ignore them in
+  **Ignored Microphones** to clear the warning.
+
+The exclamation mark takes the sparkle’s place while enhancement is on.
+
+## Muting all microphones
+
+**Mute All Microphones** in the menu bar mutes every microphone macOS can
+mute, including BlackHole 2ch, and shows a checkmark. Choose it again to
+unmute them.
+Apps where you chose a specific microphone are muted too. Some devices,
+such as the Wireless GO RX, have no mute control. The menu lists them as
+**can’t be muted**.
+
+Mic Lift keeps every microphone in the same state when you connect one
+or switch the Mac microphone. If the Mac microphone is muted or unmuted
+somewhere else, Mic Lift follows it and updates the icon.
+
+**Ignored Microphones** in the menu bar and **Ignore** in the window list
+every microphone. Click one to ignore it or stop ignoring it. Mic Lift
+never mutes or unmutes an ignored microphone and never warns about it,
+even when it is the Mac microphone. Ignore a microphone that can’t be
+muted, such as a virtual device, to keep it out of the warning line.
+
+To mute and unmute from any app, click **Record Shortcut**
+in the window and type a shortcut with ⌘, ⌥ or ⌃, or a function key.
+Click the shortcut to record a new one. While recording, Delete clears
+it and Escape cancels.
+
+When Mic Lift quits, it unmutes the microphones it muted. If you left
+them muted, it mutes them again the next time it opens.
 
 ## Source microphone
 
@@ -88,9 +133,17 @@ remembers the choice. If that microphone is disconnected, it appears as
 set the default input device for the whole Mac, the same setting as
 System Settings → Sound → Input. Apps that use the default microphone
 switch with it. Apps where you chose a specific microphone keep their
-choice. Pick **BlackHole 2ch** to send the boosted mic to every app that
-uses the Mac microphone. Both lists update when you connect a device or
-change the input elsewhere.
+choice. Both lists update when you connect a device or change the input
+elsewhere.
+
+## Enhancement
+
+Enhancement is a switch of its own: **Start** and **Stop** in the window,
+**Enhancement** in the menu bar, checked while it is on.
+Turning it on makes **BlackHole 2ch** the Mac microphone and boosts the
+source microphone into it. Turning it off, or quitting Mic Lift, switches
+the Mac microphone back to the source microphone, because BlackHole 2ch
+is silent without Mic Lift. Muting and unmuting never switch microphones.
 
 ## Startup and saved state
 
@@ -98,14 +151,14 @@ change the input elsewhere.
 to launch Mic Lift when you sign in. If the menu says **Approve Open at Login…**,
 click it and allow Mic Lift in System Settings.
 
-Mic Lift remembers whether audio was on. If audio was live when Mic Lift
+Mic Lift remembers whether enhancement was on. If it was on when Mic Lift
 quit, it starts again the next time Mic Lift opens and the controls stay
 hidden. If the source microphone or BlackHole is unavailable, the window
-shows the issue. Correct it and press **Start**. **Stop Audio** keeps the
-mic off next time. An error, such as the source disconnecting, doesn’t count as
-Stop, so Mic Lift tries again at the next launch.
+shows the issue. An error, such as the source disconnecting, doesn’t turn
+enhancement off. Mic Lift starts again when you connect a microphone or
+choose another source. **Stop** keeps enhancement off next time.
 
-Leave audio on and turn on **Open at Login** to start boosting at login.
+Leave enhancement on and turn on **Open at Login** to start boosting at login.
 
 ## Tuning the voice
 

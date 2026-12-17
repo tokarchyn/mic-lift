@@ -1,8 +1,11 @@
 mod audio;
 mod devices;
 mod dsp;
+mod icon;
+mod mute;
 mod panel;
 mod setup;
+mod shortcut;
 mod stream;
 mod tray;
 mod tune;
@@ -25,7 +28,10 @@ use objc2_foundation::{
 };
 use panel::Panel;
 use setup::Setup;
+use shortcut::{Shortcut, Typed};
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
+use std::ptr::{self, NonNull};
 use tray::Tray;
 use waveform::Waveform;
 
@@ -38,6 +44,8 @@ struct State {
     requesting: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     ticker: RefCell<Option<Retained<NSTimer>>>,
+    watched: RefCell<HashSet<u32>>,
+    recording: Cell<bool>,
 }
 
 define_class!(
@@ -56,9 +64,16 @@ define_class!(
             self.ivars().tray.get_or_init(|| Tray::new(self));
             self.show_microphones();
             let app = self.retain();
-            devices::watch_microphones(move || app.show_microphones());
-            if audio_was_on() {
-                self.begin();
+            devices::watch_microphones(move || {
+                app.show_microphones();
+                app.keep_mute();
+                app.resume();
+            });
+            self.keep_mute();
+            self.listen_for_shortcut();
+            if enhancing() {
+                self.use_blackhole();
+                self.begin(true);
             } else {
                 self.status(ready_or_issue());
                 self.panel().show();
@@ -74,12 +89,19 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn terminating(&self, _: &NSNotification) {
             self.ivars().pipe.take();
+            self.return_to_source();
+            if mute::is_off() {
+                mute::apply(false);
+            }
         }
     }
 
     unsafe impl NSWindowDelegate for App {
         #[unsafe(method(windowWillClose:))]
         fn window_closing(&self, _: &NSNotification) {
+            if self.ivars().recording.get() {
+                self.use_shortcut();
+            }
             self.setup().pause();
             self.sync_ticker();
         }
@@ -88,7 +110,10 @@ define_class!(
     unsafe impl NSMenuDelegate for App {
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_update(&self, _: &NSMenu) {
-            if let Some(tray) = self.ivars().tray.get() { tray.refresh_preferences(); }
+            if let Some(tray) = self.ivars().tray.get() {
+                tray.refresh_preferences();
+                self.show_switch();
+            }
         }
     }
 
@@ -101,6 +126,28 @@ define_class!(
 
         #[unsafe(method(login:))]
         fn login(&self, _: &AnyObject) { self.tray().toggle_login(); }
+
+        #[unsafe(method(switchMicrophone:))]
+        fn switch_microphone_now(&self, _: &AnyObject) { self.switch_microphone(); }
+
+        #[unsafe(method(ignore:))]
+        fn ignore(&self, item: &NSMenuItem) {
+            let id = item.tag() as u32;
+            mute::ignore(id, !mute::is_ignored(id));
+            self.show_ignored(&devices::microphones());
+            self.show_switch();
+        }
+
+        #[unsafe(method(recordShortcut:))]
+        fn record_shortcut(&self, _: &AnyObject) {
+            if self.ivars().recording.get() {
+                self.use_shortcut();
+            } else {
+                self.ivars().recording.set(true);
+                shortcut::unregister();
+                self.panel().show_shortcut("Type a shortcut…");
+            }
+        }
 
         #[unsafe(method(microphone:))]
         fn microphone(&self, item: &NSMenuItem) {
@@ -123,9 +170,13 @@ define_class!(
             let live = self.ivars().pipe.borrow().as_ref().map(|pipe| pipe.route.mic);
             if live.is_some_and(|mic| mic != id) {
                 self.ivars().pipe.take();
-                self.begin();
+                self.begin(true);
             } else if live.is_none() && !self.ivars().requesting.get() {
-                self.status(ready_or_issue());
+                if enhancing() {
+                    self.begin(true);
+                } else {
+                    self.status(ready_or_issue());
+                }
             }
         }
 
@@ -143,12 +194,14 @@ define_class!(
 
         #[unsafe(method(toggle:))]
         fn toggle(&self, _: &AnyObject) {
-            if self.ivars().pipe.borrow().is_some() {
-                remember_audio(false);
+            if enhancing() {
+                remember_enhancing(false);
                 self.halt("Stopped");
+                self.return_to_source();
             } else if !self.ivars().requesting.get() {
-                remember_audio(true);
-                self.begin();
+                remember_enhancing(true);
+                self.use_blackhole();
+                self.begin(true);
             }
         }
 
@@ -221,7 +274,7 @@ define_class!(
         fn refresh(&self, _: &NSTimer) {
             if self.ivars().requesting.get() && permission() != Permission::NotDetermined {
                 self.ivars().requesting.set(false);
-                self.begin();
+                self.begin(true);
             }
             let result = {
                 let mut pipe = self.ivars().pipe.borrow_mut();
@@ -243,25 +296,17 @@ pub fn name() -> String {
         .map_or_else(|| "Mic Lift".into(), |name| name.to_string())
 }
 
-fn wave_icon() -> Option<Retained<NSImage>> {
-    use objc2::AnyThread;
-    let data = objc2_foundation::NSData::with_bytes(include_bytes!("../assets/Wave.svg"));
-    let icon = NSImage::initWithData(NSImage::alloc(), &data)?;
-    icon.setTemplate(true);
-    Some(icon)
-}
-
 pub fn is_dev() -> bool {
     NSBundle::mainBundle()
         .bundleIdentifier()
         .is_some_and(|id| id.to_string().ends_with(".dev"))
 }
 
-fn audio_was_on() -> bool {
+fn enhancing() -> bool {
     NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("AudioOn"))
 }
 
-fn remember_audio(on: bool) {
+fn remember_enhancing(on: bool) {
     NSUserDefaults::standardUserDefaults().setBool_forKey(on, ns_string!("AudioOn"));
 }
 
@@ -371,6 +416,7 @@ impl App {
         let current = devices::system_microphone();
         let (menu, popup) = (&self.tray().microphones, &self.panel().microphone);
         self.show_picker(menu, popup, &microphones, current, sel!(microphone:));
+        self.show_ignored(&microphones);
 
         let sources = devices::sources();
         let chosen = chosen_source();
@@ -414,9 +460,12 @@ impl App {
         current: Option<u32>,
         action: Sel,
     ) {
-        self.list_microphones(menu, microphones, current, action);
+        let describe = |microphone: &Microphone| {
+            (microphone.title.clone(), current == Some(microphone.id), true)
+        };
+        self.list_microphones(menu, microphones, action, describe);
         if let Some(menu) = popup.menu() {
-            self.list_microphones(&menu, microphones, current, action);
+            self.list_microphones(&menu, microphones, action, describe);
         }
         if !current.is_some_and(|id| popup.selectItemWithTag(id as isize)) {
             popup.selectItemAtIndex(if microphones.is_empty() { 0 } else { -1 });
@@ -424,12 +473,147 @@ impl App {
         popup.setEnabled(!microphones.is_empty());
     }
 
+    fn show_ignored(&self, microphones: &[Microphone]) {
+        let describe = |microphone: &Microphone| {
+            let title = if devices::can_mute(microphone.id) {
+                microphone.title.clone()
+            } else {
+                format!("{} (can’t be muted)", microphone.title)
+            };
+            (title, mute::is_ignored(microphone.id), true)
+        };
+        self.list_microphones(&self.tray().ignored, microphones, sel!(ignore:), describe);
+        let popup = &self.panel().ignored;
+        if let Some(menu) = popup.menu() {
+            self.list_microphones(&menu, microphones, sel!(ignore:), describe);
+            let ignored: Vec<_> = microphones
+                .iter()
+                .filter(|microphone| mute::is_ignored(microphone.id))
+                .collect();
+            let title = match ignored.as_slice() {
+                [] => "Ignore: none".into(),
+                [one] => format!("Ignore: {}", one.title),
+                many => format!("Ignore: {} microphones", many.len()),
+            };
+            unsafe {
+                menu.insertItemWithTitle_action_keyEquivalent_atIndex(
+                    &NSString::from_str(&title),
+                    None,
+                    ns_string!(""),
+                    0,
+                )
+            };
+        }
+        popup.setEnabled(!microphones.is_empty());
+    }
+
+    fn keep_mute(&self) {
+        mute::apply(mute::is_off());
+        for microphone in devices::microphones() {
+            if self.ivars().watched.borrow_mut().insert(microphone.id) {
+                let app = self.retain();
+                let id = microphone.id;
+                devices::watch_mute(id, move || {
+                    mute::adopt(id);
+                    app.show_switch();
+                });
+            }
+        }
+        self.show_switch();
+    }
+
+    fn switch_microphone(&self) {
+        mute::turn_off(!mute::is_off());
+        self.show_switch();
+    }
+
+    fn show_switch(&self) {
+        self.tray()
+            .show_switch(mute::is_off(), mute::caveat());
+    }
+
+    fn listen_for_shortcut(&self) {
+        let app = self.retain();
+        shortcut::on_press(move || app.switch_microphone());
+        let app = self.retain();
+        let typed = RcBlock::new(move |event: NonNull<NSEvent>| {
+            if app.ivars().recording.get() {
+                app.typed(unsafe { event.as_ref() });
+                ptr::null_mut()
+            } else {
+                event.as_ptr()
+            }
+        });
+        unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &typed) };
+        self.use_shortcut();
+    }
+
+    fn typed(&self, event: &NSEvent) {
+        match Shortcut::typed(event) {
+            Typed::Incomplete => NSBeep(),
+            Typed::Cancel => self.use_shortcut(),
+            Typed::Clear => {
+                Shortcut::save(None);
+                self.use_shortcut();
+            }
+            Typed::Shortcut(typed) => match shortcut::register(Some(&typed)) {
+                Ok(()) => {
+                    Shortcut::save(Some(&typed));
+                    self.use_shortcut();
+                }
+                Err(_) => {
+                    NSBeep();
+                    self.panel()
+                        .show_shortcut(&format!("{} is taken. Try another", typed.title));
+                }
+            },
+        }
+    }
+
+    fn use_shortcut(&self) {
+        self.ivars().recording.set(false);
+        let saved = Shortcut::saved();
+        let title = match (&saved, shortcut::register(saved.as_ref())) {
+            (None, _) => "Record Shortcut".into(),
+            (Some(saved), Ok(())) => saved.title.clone(),
+            (Some(saved), Err(_)) => format!("{} is taken", saved.title),
+        };
+        self.panel().show_shortcut(&title);
+    }
+
+    fn use_blackhole(&self) {
+        if let Some(bus) = devices::bus()
+            && devices::system_microphone() != Some(bus)
+        {
+            let _ = devices::set_system_microphone(bus);
+        }
+    }
+
+    fn resume(&self) {
+        if enhancing()
+            && self.ivars().pipe.borrow().is_none()
+            && !self.ivars().requesting.get()
+        {
+            self.begin(false);
+        }
+    }
+
+    fn return_to_source(&self) {
+        let bus = devices::bus();
+        if bus.is_some()
+            && devices::system_microphone() == bus
+            && let Some(source) = devices::source(chosen_source().as_deref())
+        {
+            let _ = devices::set_system_microphone(source);
+        }
+    }
+
     fn list_microphones(
         &self,
         menu: &NSMenu,
         microphones: &[Microphone],
-        current: Option<u32>,
         action: Sel,
+        describe: impl Fn(&Microphone) -> (String, bool, bool),
     ) {
         menu.removeAllItems();
         menu.setAutoenablesItems(false);
@@ -441,10 +625,12 @@ impl App {
             )
         };
         for microphone in microphones {
-            let item = add(&microphone.title, Some(action));
+            let (title, checked, enabled) = describe(microphone);
+            let item = add(&title, Some(action));
             unsafe { item.setTarget(Some(self)) };
             item.setTag(microphone.id as isize);
-            item.setState((current == Some(microphone.id)).into());
+            item.setState(checked.into());
+            item.setEnabled(enabled);
         }
         if microphones.is_empty() {
             add("No microphones found", None).setEnabled(false);
@@ -462,6 +648,7 @@ impl App {
     fn status(&self, message: &str) {
         let live = self.ivars().pipe.borrow().is_some();
         let pending = self.ivars().requesting.get();
+        let on = enhancing();
         let mut timer = self.ivars().timer.borrow_mut();
         if live || pending {
             // Continue checking the route while tracking a menu or dragging a slider.
@@ -470,8 +657,8 @@ impl App {
             timer.invalidate();
         }
         let text = NSString::from_str(message);
-        self.panel().set_status(&text, live, pending);
-        self.tray().update(&text, live, pending);
+        self.panel().set_status(&text, live, on, pending);
+        self.tray().update(&text, live, on, pending);
     }
 
     fn halt(&self, message: &str) {
@@ -480,12 +667,17 @@ impl App {
         self.status(message);
     }
 
-    fn begin(&self) {
+    fn begin(&self, reveal: bool) {
+        let show = || {
+            if reveal {
+                self.panel().show();
+            }
+        };
         let route = match locate_route() {
             Ok(route) => route,
             Err(issue) => {
                 self.status(issue);
-                self.panel().show();
+                show();
                 return;
             }
         };
@@ -501,21 +693,21 @@ impl App {
                         self.status(&format!(
                             "Audio error {code}. Check mic access and reconnect the source microphone."
                         ));
-                        self.panel().show();
+                        show();
                     }
                 }
             }
             Permission::NotDetermined => {
                 self.ivars().requesting.set(true);
                 self.status("Waiting for microphone permission…");
-                self.panel().show();
+                show();
                 // AVFoundation calls back on an arbitrary queue. The main-thread
                 // timer observes authorization and revalidates the devices.
                 request_permission();
             }
             _ => {
                 self.status(&format!("Allow {} in Privacy & Security → Microphone.", name()));
-                self.panel().show();
+                show();
             }
         }
     }

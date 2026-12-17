@@ -1,4 +1,4 @@
-use crate::App;
+use crate::{App, icon};
 use objc2::{
     MainThreadOnly,
     rc::Retained,
@@ -8,14 +8,27 @@ use objc2::{
 use objc2_app_kit::*;
 use objc2_foundation::{NSString, ns_string};
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
+use std::cell::{Cell, RefCell};
 
 pub struct Tray {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
+    switch: Retained<NSMenuItem>,
+    caveat: Retained<NSMenuItem>,
     toggle: Retained<NSMenuItem>,
+    source: Retained<NSMenuItem>,
     pub sources: Retained<NSMenu>,
     pub microphones: Retained<NSMenu>,
+    pub ignored: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
+    message: RefCell<String>,
+    live: Cell<bool>,
+    off: Cell<bool>,
+    still_on: RefCell<Option<String>>,
+}
+
+fn symbol(name: &NSString) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None)
 }
 
 impl Tray {
@@ -32,30 +45,40 @@ impl Tray {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(app)));
-        let add = |title: &str, action: Option<Sel>, symbol: &NSString| unsafe {
+        let add = |title: &str, action: Option<Sel>, image: &NSString| unsafe {
             let item = menu.addItemWithTitle_action_keyEquivalent(
                 &NSString::from_str(title),
                 action,
                 ns_string!(""),
             );
             item.setTarget(Some(app));
-            item.setImage(
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None)
-                    .as_deref(),
-            );
+            item.setImage(symbol(image).as_deref());
             item
         };
-        let status = add(&name, None, ns_string!("waveform"));
-        status.setEnabled(false);
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let toggle = add("Start Audio", Some(sel!(toggle:)), ns_string!("play.fill"));
         add(
-            &format!("Show {name}"),
+            "Show Application",
             Some(sel!(show:)),
             ns_string!("slider.horizontal.3"),
         );
+        let status = add(&name, None, ns_string!("waveform"));
+        status.setEnabled(false);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let switch = add(
+            "Mute All Microphones",
+            Some(sel!(switchMicrophone:)),
+            ns_string!("waveform.slash"),
+        );
+        let caveat = add("", None, ns_string!("exclamationmark.triangle"));
+        caveat.setEnabled(false);
+        caveat.setHidden(true);
+        let ignored = NSMenu::new(mtm);
+        add("Ignored Microphones", None, ns_string!("eye.slash")).setSubmenu(Some(&ignored));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let toggle = add("Enhancement", Some(sel!(toggle:)), ns_string!("sparkle"));
         let sources = NSMenu::new(mtm);
-        add("Source Microphone", None, ns_string!("waveform.and.mic")).setSubmenu(Some(&sources));
+        let source = add("Source Microphone", None, ns_string!("waveform.and.mic"));
+        source.setSubmenu(Some(&sources));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         let microphones = NSMenu::new(mtm);
         add("Mac Microphone", None, ns_string!("mic")).setSubmenu(Some(&microphones));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -70,48 +93,69 @@ impl Tray {
         Self {
             item,
             status,
+            switch,
+            caveat,
             toggle,
+            source,
             sources,
             microphones,
+            ignored,
             login,
+            message: RefCell::default(),
+            live: Cell::new(false),
+            off: Cell::new(false),
+            still_on: RefCell::default(),
         }
     }
 
-    pub fn update(&self, message: &NSString, live: bool, pending: bool) {
+    pub fn update(&self, message: &NSString, live: bool, on: bool, pending: bool) {
         self.status.setTitle(message);
-        self.toggle.setTitle(if live {
-            ns_string!("Stop Audio")
-        } else {
-            ns_string!("Start Audio")
-        });
+        self.toggle.setState(on.into());
         self.toggle.setEnabled(!pending);
-        let action = if live {
-            ns_string!("stop.fill")
-        } else {
-            ns_string!("play.fill")
-        };
-        self.toggle.setImage(
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(action, None).as_deref(),
-        );
-        if let Some(button) = self.item.button(self.toggle.mtm()) {
-            let name = NSString::from_str(&crate::name());
-            let image = if live {
-                crate::wave_icon()
-            } else {
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    ns_string!("mic.slash"),
-                    Some(&name),
-                )
-            };
-            if let Some(icon) = image {
-                icon.setTemplate(true);
-                icon.setAccessibilityDescription(Some(&name));
-                button.setImage(Some(&icon));
-            } else {
-                button.setTitle(&name);
-            }
-            button.setToolTip(Some(message));
+        self.source.setHidden(!on);
+        self.message.replace(message.to_string());
+        self.live.set(live);
+        self.draw();
+    }
+
+    pub fn show_switch(&self, off: bool, caveat: Option<String>) {
+        self.caveat.setHidden(caveat.is_none());
+        if let Some(caveat) = &caveat {
+            self.caveat.setTitle(&NSString::from_str(caveat));
         }
+        self.still_on.replace(caveat);
+        self.off.set(off);
+        self.switch.setState(off.into());
+        self.draw();
+    }
+
+    fn draw(&self) {
+        let Some(button) = self.item.button(self.toggle.mtm()) else {
+            return;
+        };
+        let off = self.off.get();
+        let still_on = self.still_on.borrow();
+        let corner = if still_on.is_some() {
+            Some(ns_string!("exclamationmark"))
+        } else if self.live.get() {
+            Some(ns_string!("sparkle"))
+        } else {
+            None
+        };
+        let state = match still_on.as_deref() {
+            Some(still_on) => format!("Microphones muted. {still_on}"),
+            None if off => "Microphones muted".into(),
+            None => "Microphones on".into(),
+        };
+        let name = crate::name();
+        let live = !off || still_on.is_some();
+        let image = icon::waveform(!live, live, corner);
+        image.setAccessibilityDescription(Some(&NSString::from_str(&format!("{name}: {state}"))));
+        button.setImage(Some(&image));
+        button.setToolTip(Some(&NSString::from_str(&format!(
+            "{state}\n{}",
+            self.message.borrow()
+        ))));
     }
 
     pub fn refresh_preferences(&self) {

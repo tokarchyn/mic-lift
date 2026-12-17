@@ -3,7 +3,7 @@ use crate::{
     audio::{Player, Recorder},
     devices,
     dsp::Settings,
-    panel::{HEIGHT, MARGIN, WIDTH, accent, rect, secondary},
+    panel::{FOOTER_ROW, FOOTER_RULE, HEIGHT, MARGIN, WIDTH, accent, rect, secondary},
     tune::{CLIP, Feedback, Grid, Guide, ORIGINAL, ROUNDS, Round, Step, Tone},
     waveform::Waveform,
 };
@@ -300,7 +300,7 @@ impl Setup {
             &NSColor::colorWithWhite_alpha(1., 0.035),
             0.,
         );
-        for row in [46., 487.] {
+        for row in [46., FOOTER_RULE] {
             page.surface(
                 rect(0., HEIGHT - row, WIDTH, 1.),
                 &NSColor::colorWithWhite_alpha(1., 0.10),
@@ -366,7 +366,7 @@ impl Setup {
         );
         let progress = takes.surface(NSRect::ZERO, &accent(), 2.);
         let note = takes.paragraph(MARGIN, 372., TRACK_WIDTH, 70., 12.);
-        let status = takes.paragraph(MARGIN, 514., PRIMARY_RIGHT - RECORD_WIDTH - 16. - MARGIN, 34., 12.);
+        let status = takes.paragraph(MARGIN, FOOTER_ROW, PRIMARY_RIGHT - RECORD_WIDTH - 16. - MARGIN, 34., 12.);
         status.setTextColor(Some(&NSColor::systemOrangeColor()));
         takes.surface(
             rect(PRIMARY_RIGHT - RECORD_WIDTH, 12., RECORD_WIDTH, 30.),
@@ -375,7 +375,7 @@ impl Setup {
         );
         let record = takes.button(app, "Start Recording", sel!(setupRecord:));
         primary_style(&record);
-        takes.add(&record, PRIMARY_RIGHT - RECORD_WIDTH, 514., RECORD_WIDTH, 30.);
+        takes.add(&record, PRIMARY_RIGHT - RECORD_WIDTH, FOOTER_ROW, RECORD_WIDTH, 30.);
 
         let comparing = Canvas::new(mtm);
         let round_title = comparing.label("", MARGIN, 76., ORIGINAL_WAVE_X - 30., 14., true);
@@ -469,7 +469,7 @@ impl Setup {
         let hint = comparing.paragraph(MARGIN, 454., TRACK_WIDTH, 34., 12.);
         let back = comparing.button(app, "Takes", sel!(setupBack:));
         back.setImage(symbol("chevron.left").as_deref());
-        comparing.add(&back, 22., 514., 120., 28.);
+        comparing.add(&back, 22., FOOTER_ROW, 120., 28.);
         let narrow = comparing.button(app, "Narrow Down", sel!(setupNarrow:));
         narrow.setImage(symbol("scope").as_deref());
         narrow.setContentTintColor(Some(&accent()));
@@ -477,12 +477,12 @@ impl Setup {
             "Try values closer together around the versions you checked."
         )));
         let choose_x = PRIMARY_RIGHT - CHOOSE_WIDTH;
-        comparing.add(&narrow, choose_x - 8. - NARROW_WIDTH, 514., NARROW_WIDTH, 28.);
+        comparing.add(&narrow, choose_x - 8. - NARROW_WIDTH, FOOTER_ROW, NARROW_WIDTH, 28.);
         let choose_fill = comparing.surface(rect(choose_x, 12., CHOOSE_WIDTH, 30.), &accent(), 9.);
         let choose = comparing.button(app, "Use Selected", sel!(setupChoose:));
         primary_style(&choose);
         choose.setImage(symbol("checkmark").as_deref());
-        comparing.add(&choose, choose_x, 514., CHOOSE_WIDTH, 30.);
+        comparing.add(&choose, choose_x, FOOTER_ROW, CHOOSE_WIDTH, 30.);
 
         page.view.addSubview(&takes.view);
         page.view.addSubview(&comparing.view);

@@ -73,8 +73,10 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 }
 
 pub const WIDTH: f64 = 656.;
-pub const HEIGHT: f64 = 541.;
+pub const HEIGHT: f64 = 574.;
 pub const MARGIN: f64 = 22.;
+pub const FOOTER_ROW: f64 = HEIGHT - 27.;
+pub const FOOTER_RULE: f64 = HEIGHT - 54.;
 const CONTROL_X: f64 = 165.;
 const READOUT_WIDTH: f64 = 93.;
 const READOUT_X: f64 = WIDTH - MARGIN - READOUT_WIDTH;
@@ -87,6 +89,8 @@ const START_WIDTH: f64 = 96.;
 const START_X: f64 = WIDTH - MARGIN - START_WIDTH;
 const RESET_X: f64 = START_X - 73.;
 const STATUS_WIDTH: f64 = RESET_X - 8. - MARGIN;
+const SHORTCUT_WIDTH: f64 = 170.;
+const IGNORE_X: f64 = CONTROL_X + SHORTCUT_WIDTH + 10.;
 
 pub fn accent() -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(0.486, 0.776, 1., 1.)
@@ -147,6 +151,8 @@ pub struct Panel {
     start: Retained<NSButton>,
     pub source: Retained<NSPopUpButton>,
     pub microphone: Retained<NSPopUpButton>,
+    shortcut: Retained<NSButton>,
+    pub ignored: Retained<NSPopUpButton>,
     input: Meter,
     output: Meter,
     mode: Retained<NSSegmentedControl>,
@@ -225,7 +231,7 @@ impl Panel {
             &NSColor::colorWithWhite_alpha(1., 0.035),
             0.,
         );
-        for (row, inset) in [(46., 0.), (231., 22.), (388., 22.), (487., 0.)] {
+        for (row, inset) in [(46., 0.), (264., 22.), (421., 22.), (FOOTER_RULE, 0.)] {
             surface(
                 rect(inset, HEIGHT - row, WIDTH - 2. * inset, 1.),
                 &NSColor::colorWithWhite_alpha(1., 0.10),
@@ -321,8 +327,8 @@ impl Panel {
             item.setAccessibilityLabel(Some(&NSString::from_str(name)));
             item.sizeToFit();
             let size = item.frame().size;
-            label(name, x, 420., end - x - size.width, 13., false);
-            add(&item, end - size.width, 420., size.width, size.height);
+            label(name, x, 453., end - x - size.width, 13., false);
+            add(&item, end - size.width, 453., size.width, size.height);
             item
         };
 
@@ -330,11 +336,9 @@ impl Panel {
         let width = title.fittingSize().width;
         let x = (WIDTH - width - 24.) * 0.5;
         title.setFrameOrigin(NSPoint::new(x + 24., title.frame().origin.y));
-        if let Some(mark) = crate::wave_icon() {
-            let icon = NSImageView::imageViewWithImage(&mark, mtm);
-            icon.setContentTintColor(Some(&accent()));
-            add(&icon, x, 23., 18., 18.);
-        }
+        let mark = NSImageView::imageViewWithImage(&crate::icon::waveform(false, false, None), mtm);
+        mark.setContentTintColor(Some(&accent()));
+        add(&mark, x, 23., 18., 18.);
         glyph(ns_string!("mic"), 73.);
         let input = meter("Source", 73.);
         glyph(ns_string!("waveform"), 103.);
@@ -359,7 +363,29 @@ impl Panel {
         )));
         add(&microphone, CONTROL_X, 201., PICKER_WIDTH, 26.);
 
-        label("Voice gain", 22., 262., 145., 14., true);
+        label("Mute all mics", 22., 234., 144., 13., false);
+        let shortcut = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                ns_string!("Record Shortcut"),
+                Some(app),
+                Some(sel!(recordShortcut:)),
+                mtm,
+            )
+        };
+        shortcut.setAccessibilityLabel(Some(ns_string!("Shortcut to mute or unmute all microphones")));
+        shortcut.setToolTip(Some(ns_string!(
+            "Mutes or unmutes all microphones from any app. Click, then type the new shortcut. Delete clears it, Escape cancels."
+        )));
+        add(&shortcut, CONTROL_X, 234., SHORTCUT_WIDTH, 26.);
+        let ignored =
+            NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, true);
+        ignored.setAccessibilityLabel(Some(ns_string!("Ignored microphones")));
+        ignored.setToolTip(Some(ns_string!(
+            "Mic Lift never mutes, unmutes or warns about these microphones."
+        )));
+        add(&ignored, IGNORE_X, 234., WIDTH - MARGIN + 2. - IGNORE_X, 26.);
+
+        label("Voice gain", 22., 295., 145., 14., true);
         let mode = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &NSArray::from_slice(&[ns_string!("Smart"), ns_string!("Manual")]),
@@ -377,7 +403,7 @@ impl Panel {
             SMART,
         );
         mode.setToolTip_forSegment(Some(ns_string!("Apply the same boost to all sounds.")), 1);
-        add(&mode, WIDTH - 20. - MODE_WIDTH, 262., MODE_WIDTH, 28.);
+        add(&mode, WIDTH - 20. - MODE_WIDTH, 295., MODE_WIDTH, 28.);
         let configure = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Help Configure…"),
@@ -401,15 +427,15 @@ impl Panel {
         configure.setToolTip(Some(ns_string!(
             "Record a few short takes and compare Smart settings by ear."
         )));
-        add(&configure, 170., 262., 145., 24.);
-        let gain = slider("Max boost", "Boost in decibels", 297., 0., 60.);
+        add(&configure, 170., 295., 145., 24.);
+        let gain = slider("Max boost", "Boost in decibels", 330., 0., 60.);
         gain.control.setTrackFillColor(Some(&accent()));
         gain.value.setTextColor(Some(&accent()));
-        let floor = slider("Quiet floor", "Quiet floor in dBFS", 330., -90., -30.);
+        let floor = slider("Quiet floor", "Quiet floor in dBFS", 363., -90., -30.);
         floor.control.setToolTip(Some(ns_string!(
             "Set just above the room level during a pause. Below this level, boost fades to zero."
         )));
-        let goal = slider("Voice target", "Voice target in dBFS", 363., -30., -12.);
+        let goal = slider("Voice target", "Voice target in dBFS", 396., -30., -12.);
         goal.control.setToolTip(Some(ns_string!(
             "Smart gain backs off as the average signal approaches this level."
         )));
@@ -422,13 +448,13 @@ impl Panel {
         limiter.setToolTip(Some(ns_string!(
             "When off, only the 0 dBFS overload guard is active."
         )));
-        let peak = slider("Peak ceiling", "Peak ceiling in dBFS", 457., -12., -1.);
+        let peak = slider("Peak ceiling", "Peak ceiling in dBFS", 490., -12., -1.);
 
         let status = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         status.setFont(Some(&NSFont::systemFontOfSize(12.)));
         status.setMaximumNumberOfLines(2);
         status.setPreferredMaxLayoutWidth(STATUS_WIDTH);
-        add(&status, MARGIN, 514., STATUS_WIDTH, 34.);
+        add(&status, MARGIN, FOOTER_ROW, STATUS_WIDTH, 34.);
         let reset = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Reset"),
@@ -440,7 +466,7 @@ impl Panel {
         reset.setBordered(false);
         reset.setContentTintColor(Some(&secondary()));
         reset.setToolTip(Some(ns_string!("Restore default audio settings")));
-        add(&reset, RESET_X, 514., 60., 28.);
+        add(&reset, RESET_X, FOOTER_ROW, 60., 28.);
         let start = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Start"),
@@ -457,7 +483,7 @@ impl Panel {
         start.setFont(Some(&NSFont::systemFontOfSize_weight(13., unsafe {
             NSFontWeightSemibold
         })));
-        add(&start, START_X, 514., START_WIDTH, 30.);
+        add(&start, START_X, FOOTER_ROW, START_WIDTH, 30.);
         window.center();
         let panel = Self {
             window,
@@ -467,6 +493,8 @@ impl Panel {
             start,
             source,
             microphone,
+            shortcut,
+            ignored,
             input,
             output,
             mode,
@@ -503,6 +531,10 @@ impl Panel {
         self.gain.control.setDoubleValue(boost.into());
         self.floor.control.setDoubleValue(floor.into());
         self.adjust();
+    }
+
+    pub fn show_shortcut(&self, title: &str) {
+        self.shortcut.setTitle(&NSString::from_str(title));
     }
 
     pub fn show_source(&self, title: &str) {
@@ -640,7 +672,7 @@ impl Panel {
         ));
     }
 
-    pub fn set_status(&self, message: &NSString, live: bool, pending: bool) {
+    pub fn set_status(&self, message: &NSString, live: bool, on: bool, pending: bool) {
         self.status.setStringValue(message);
         self.status.setToolTip(Some(message));
         let color = if live {
@@ -653,12 +685,12 @@ impl Panel {
         self.status
             .setFrame(rect(MARGIN, 27. - height * 0.5, STATUS_WIDTH, height));
         self.start.setEnabled(!pending);
-        self.start.setTitle(if live {
+        self.start.setTitle(if on {
             ns_string!("Stop")
         } else {
             ns_string!("Start")
         });
-        let symbol = if live {
+        let symbol = if on {
             ns_string!("stop.fill")
         } else {
             ns_string!("play.fill")
