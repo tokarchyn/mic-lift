@@ -89,7 +89,7 @@ const RESET_X: f64 = START_X - 73.;
 const STATUS_WIDTH: f64 = RESET_X - 8. - MARGIN;
 
 pub fn accent() -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(1., 0.38, 0.345, 1.)
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.486, 0.776, 1., 1.)
 }
 
 pub fn secondary() -> Retained<NSColor> {
@@ -279,7 +279,7 @@ impl Panel {
             bar.setCriticalValue(35.);
             bar.setFillColor(Some(&NSColor::labelColor()));
             bar.setWarningFillColor(Some(&NSColor::systemOrangeColor()));
-            bar.setCriticalFillColor(Some(&accent()));
+            bar.setCriticalFillColor(Some(&NSColor::systemRedColor()));
             bar.setAccessibilityLabel(Some(&NSString::from_str(name)));
             add(&bar, METER_X, row, METER_WIDTH, 10.);
             Meter {
