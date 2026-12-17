@@ -90,7 +90,7 @@ impl Panel {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(ns_string!("Mic Lift"));
+        window.setTitle(&NSString::from_str(&crate::name()));
         window.setAppearance(
             NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
         );

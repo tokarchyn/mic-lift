@@ -17,8 +17,8 @@ use objc2::{
 use objc2_app_kit::*;
 use objc2_av_foundation::{AVAuthorizationStatus as Permission, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSTimer, ns_string,
+    MainThreadMarker, NSBundle, NSNotification, NSObject, NSObjectProtocol, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer, ns_string,
 };
 use panel::Panel;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -141,6 +141,19 @@ define_class!(
         }
     }
 );
+
+pub fn name() -> String {
+    NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(ns_string!("CFBundleDisplayName"))
+        .and_then(|name| name.downcast::<NSString>().ok())
+        .map_or_else(|| "Mic Lift".into(), |name| name.to_string())
+}
+
+pub fn is_dev() -> bool {
+    NSBundle::mainBundle()
+        .bundleIdentifier()
+        .is_some_and(|id| id.to_string().ends_with(".dev"))
+}
 
 fn permission() -> Permission {
     unsafe { AVCaptureDevice::authorizationStatusForMediaType(AVMediaTypeAudio.unwrap()) }
@@ -274,7 +287,7 @@ impl App {
                 };
             }
             _ => {
-                self.status("Allow Mic Lift in Privacy & Security → Microphone.");
+                self.status(&format!("Allow {} in Privacy & Security → Microphone.", name()));
                 self.panel().show();
             }
         }
@@ -311,7 +324,7 @@ fn main() {
                 ns_string!("w"),
             );
             menu.addItemWithTitle_action_keyEquivalent(
-                ns_string!("Quit Mic Lift"),
+                &NSString::from_str(&format!("Quit {}", name())),
                 Some(sel!(terminate:)),
                 ns_string!("q"),
             );

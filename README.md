@@ -17,13 +17,30 @@ these commands from the repository root.
 ./test.sh
 ```
 
-The build creates and verifies an ad hoc signature on `build/1.4/Mic Lift.app`.
+The build signs `build/1.4/Mic Lift.app` with your first Apple Development
+certificate, so microphone access survives rebuilds. Set
+`MIC_LIFT_SIGNING_IDENTITY` to use another identity, or `-` for an ad hoc
+signature. Without a certificate the build signs ad hoc, and macOS may
+ask for microphone access again after each build.
 The tests generate samples in memory to check gain, peak limiting, clock
 drift and stereo buffer layouts at 48 and 44.1 kHz. They need no audio
 devices or microphone access.
 
 To check connected devices and formats without starting audio, run
 `"build/1.4/Mic Lift.app/Contents/MacOS/MicLift" --check`.
+
+## Install and develop
+
+`./install.sh` builds Mic Lift, quits any running copy, installs it as
+`/Applications/Mic Lift.app` and opens it. Use this copy day to day.
+
+`./dev.sh` builds **Mic Lift Dev** into `build/dev` to try changes without
+touching the installed copy. It has its own bundle identifier, settings,
+login item and microphone permission, and shows **Dev** next to its menu
+bar icon. The script quits the installed copy, runs Mic Lift Dev and shows
+its output, then reopens the installed copy when you quit Mic Lift Dev or
+press Ctrl-C. Two running copies would both send audio to BlackHole, so
+only one runs at a time.
 
 ## Use with Wireless GO (Gen 3)
 
@@ -33,9 +50,9 @@ To check connected devices and formats without starting audio, run
 2. Connect the RX over USB and power on the receiver and transmitter.
    For one microphone, use Merged mode. The RX needs 48 kHz stereo.
    BlackHole 2ch supports 48 or 44.1 kHz in Mic Lift.
-3. Quit any earlier copy of Mic Lift. Move `build/1.4/Mic Lift.app` to
-   the folder where you want to keep it, open it, click **Start** and
-   allow microphone access.
+3. Run `./install.sh`. It quits any earlier copy of Mic Lift, installs
+   `/Applications/Mic Lift.app` and opens it. Click **Start** and allow
+   microphone access.
    Select **BlackHole 2ch** as the microphone in your calling app, or
    pick it under **Mac microphone** to use it in every app that follows
    the Mac’s default microphone.

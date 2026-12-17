@@ -26,6 +26,13 @@ impl Tray {
     pub fn new(app: &App) -> Self {
         let mtm = app.mtm();
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        if crate::is_dev()
+            && let Some(button) = item.button(mtm)
+        {
+            button.setTitle(ns_string!("Dev"));
+            button.setImagePosition(NSCellImagePosition::ImageLeft);
+        }
+        let name = crate::name();
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(app)));
@@ -38,11 +45,11 @@ impl Tray {
             item.setTarget(Some(app));
             item
         };
-        let status = add("Mic Lift", None);
+        let status = add(&name, None);
         status.setEnabled(false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let toggle = add("Start Audio", Some(sel!(toggle:)));
-        add("Show Mic Lift", Some(sel!(show:)));
+        add(&format!("Show {name}"), Some(sel!(show:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let microphones = NSMenu::new(mtm);
         add("Mac Microphone", None).setSubmenu(Some(&microphones));
@@ -50,7 +57,7 @@ impl Tray {
         let login = add("Open at Login", Some(sel!(login:)));
         let automatic = add("Start Audio on Launch", Some(sel!(automatic:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add("Quit Mic Lift", Some(sel!(quit:))).setKeyEquivalent(ns_string!("q"));
+        add(&format!("Quit {name}"), Some(sel!(quit:))).setKeyEquivalent(ns_string!("q"));
         item.setMenu(Some(&menu));
         Self {
             item,
@@ -76,14 +83,14 @@ impl Tray {
             } else {
                 ns_string!("mic.slash")
             };
-            if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                symbol,
-                Some(ns_string!("Mic Lift")),
-            ) {
+            let name = NSString::from_str(&crate::name());
+            if let Some(icon) =
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, Some(&name))
+            {
                 icon.setTemplate(true);
                 button.setImage(Some(&icon));
             } else {
-                button.setTitle(ns_string!("Mic Lift"));
+                button.setTitle(&name);
             }
             button.setToolTip(Some(message));
         }
