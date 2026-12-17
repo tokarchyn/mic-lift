@@ -120,6 +120,8 @@ impl Callback for Output {
 #[derive(Default)]
 struct Playback {
     clip: AtomicUsize,
+    position: AtomicUsize,
+    seek_after: AtomicUsize,
     finished: AtomicBool,
     bad_stream: AtomicBool,
 }
@@ -136,6 +138,9 @@ impl Callback for Speaker {
         &self.state.bad_stream
     }
     unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
+        if let Some(target) = self.state.seek_after.swap(0, Relaxed).checked_sub(1) {
+            self.position = target;
+        }
         let chosen = self.state.clip.load(Relaxed);
         let clip = self.clips.get(chosen).or(self.clips.last())?;
         let mut played = 0;
@@ -152,6 +157,7 @@ impl Callback for Speaker {
             played = n;
         }
         self.position += played;
+        self.state.position.store(self.position, Relaxed);
         if self.position >= clip.len() {
             self.state.finished.store(true, Relaxed);
         }
@@ -324,13 +330,19 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn start(device: u32, clips: Arc<Vec<Vec<f32>>>, clip: usize) -> Result<Self, i32> {
+    pub fn start(
+        device: u32,
+        clips: Arc<Vec<Vec<f32>>>,
+        clip: usize,
+        position: usize,
+    ) -> Result<Self, i32> {
         let state = Arc::new(Playback::default());
         state.clip.store(clip, Relaxed);
+        state.position.store(position, Relaxed);
         let speaker = Speaker {
             state: state.clone(),
             clips,
-            position: 0,
+            position,
         };
         Ok(Self {
             _output: Registration::start(device, speaker)?,
@@ -340,6 +352,16 @@ impl Player {
 
     pub fn select(&self, clip: usize) {
         self.state.clip.store(clip, Relaxed);
+    }
+
+    pub fn position(&self) -> usize {
+        self.state.position.load(Relaxed)
+    }
+
+    pub fn seek(&self, position: usize) {
+        self.state.seek_after.store(position + 1, Relaxed);
+        self.state.position.store(position, Relaxed);
+        self.state.finished.store(false, Relaxed);
     }
 
     pub fn finished(&self) -> bool {

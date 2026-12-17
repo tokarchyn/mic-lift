@@ -3,8 +3,9 @@ use crate::{
     audio::{Player, Recorder},
     devices,
     dsp::Settings,
-    panel::{HEIGHT, WIDTH, accent, rect, secondary},
+    panel::{HEIGHT, MARGIN, WIDTH, accent, rect, secondary},
     tune::{CLIP, Feedback, Grid, Guide, ORIGINAL, ROUNDS, Round, Step, Tone},
+    waveform::Waveform,
 };
 use objc2::{MainThreadOnly, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::*;
@@ -14,14 +15,22 @@ use std::cell::RefCell;
 type Label = Retained<NSTextField>;
 
 const LOWEST: f32 = -90.0;
-const TRACK_X: f64 = 22.;
-const TRACK_WIDTH: f64 = 460.;
+const TRACK_X: f64 = MARGIN;
+const TRACK_WIDTH: f64 = WIDTH - 2. * MARGIN;
+const STEP_STRIDE: f64 = (TRACK_WIDTH + 4.) / 4.;
+const PRIMARY_RIGHT: f64 = WIDTH - MARGIN;
+const RECORD_WIDTH: f64 = 166.;
+const CHOOSE_WIDTH: f64 = 126.;
+const NARROW_WIDTH: f64 = 134.;
+const ORIGINAL_WIDTH: f64 = 100.;
+const ORIGINAL_WAVE_X: f64 = 150.;
 const METER_ROW: f64 = 236.;
 const FEEDBACK_ROW: f64 = 292.;
 const PROGRESS_ROW: f64 = 318.;
 const GRID_X: f64 = 98.;
-const TILE_WIDTH: f64 = 122.;
-const TILE_STRIDE: f64 = 131.;
+const TILE_GAP: f64 = 10.;
+const TILE_WIDTH: f64 = (WIDTH - MARGIN - GRID_X - 2. * TILE_GAP) / 3.;
+const TILE_STRIDE: f64 = TILE_WIDTH + TILE_GAP;
 const TILE_HEIGHT: f64 = 98.;
 const TILE_ROWS: [f64; 3] = [171., 277., 383.];
 
@@ -142,6 +151,8 @@ struct Marker {
 struct Tile {
     back: Retained<NSBox>,
     play: Retained<NSButton>,
+    limit: Label,
+    wave: Retained<Waveform>,
     details: Label,
     like: Retained<NSButton>,
 }
@@ -217,7 +228,7 @@ impl State {
         Ok(())
     }
 
-    fn speak(&mut self, index: usize) -> Result<(), String> {
+    fn speak(&mut self, index: usize, position: usize) -> Result<(), String> {
         let (device, rate) = devices::speakers()?;
         let current = self.rounds.last().ok_or("Nothing to play yet.")?;
         if current.round.rate != rate {
@@ -237,7 +248,7 @@ impl State {
             .last()
             .map(|c| c.round.clips.clone())
             .ok_or("Nothing to play yet.")?;
-        let player = Player::start(device, clips, index)
+        let player = Player::start(device, clips, index, position)
             .map_err(|code| format!("Audio error {code} while playing. Check the sound output."))?;
         self.player = Some(player);
         self.playing = Some(index);
@@ -263,6 +274,7 @@ pub struct Setup {
     comparing: Retained<NSView>,
     round_title: Label,
     original: Retained<NSButton>,
+    original_wave: Retained<Waveform>,
     columns: Vec<Label>,
     rows: Vec<Label>,
     tiles: Vec<Tile>,
@@ -308,13 +320,13 @@ impl Setup {
                     "Record the {} take",
                     step.name().to_lowercase()
                 ))));
-                takes.add(&button, 22. + i as f64 * 115., 76., 111., 28.);
+                takes.add(&button, MARGIN + i as f64 * STEP_STRIDE, 76., STEP_STRIDE - 4., 28.);
                 button
             })
             .collect();
-        let step_title = takes.label("", 22., 118., 460., 13., false);
+        let step_title = takes.label("", MARGIN, 118., TRACK_WIDTH, 13., false);
         step_title.setTextColor(Some(&secondary()));
-        let phrase = takes.paragraph(22., 166., 460., 72., 19.);
+        let phrase = takes.paragraph(MARGIN, 166., TRACK_WIDTH, 72., 19.);
         phrase.setFont(Some(&NSFont::systemFontOfSize_weight(19., unsafe {
             NSFontWeightMedium
         })));
@@ -346,27 +358,45 @@ impl Setup {
                 Marker { line, label }
             })
             .collect();
-        let feedback = takes.label("", 22., FEEDBACK_ROW, 460., 15., true);
+        let feedback = takes.label("", MARGIN, FEEDBACK_ROW, TRACK_WIDTH, 15., true);
         let progress_track = takes.surface(
             rect(TRACK_X, HEIGHT - PROGRESS_ROW - 2., TRACK_WIDTH, 4.),
             &NSColor::colorWithWhite_alpha(1., 0.12),
             2.,
         );
         let progress = takes.surface(NSRect::ZERO, &accent(), 2.);
-        let note = takes.paragraph(22., 372., 460., 70., 12.);
-        let status = takes.paragraph(22., 514., 280., 34., 12.);
+        let note = takes.paragraph(MARGIN, 372., TRACK_WIDTH, 70., 12.);
+        let status = takes.paragraph(MARGIN, 514., PRIMARY_RIGHT - RECORD_WIDTH - 16. - MARGIN, 34., 12.);
         status.setTextColor(Some(&NSColor::systemOrangeColor()));
-        takes.surface(rect(316., 12., 166., 30.), &accent(), 9.);
+        takes.surface(
+            rect(PRIMARY_RIGHT - RECORD_WIDTH, 12., RECORD_WIDTH, 30.),
+            &accent(),
+            9.,
+        );
         let record = takes.button(app, "Start Recording", sel!(setupRecord:));
         primary_style(&record);
-        takes.add(&record, 316., 514., 166., 30.);
+        takes.add(&record, PRIMARY_RIGHT - RECORD_WIDTH, 514., RECORD_WIDTH, 30.);
 
         let comparing = Canvas::new(mtm);
-        let round_title = comparing.label("", 22., 76., 200., 14., true);
+        let round_title = comparing.label("", MARGIN, 76., ORIGINAL_WAVE_X - 30., 14., true);
         let original = comparing.button(app, "Original", sel!(setupPlay:));
         original.setTag(ORIGINAL as isize);
         original.setToolTip(Some(ns_string!("Play your takes without Mic Lift")));
-        comparing.add(&original, 382., 76., 100., 26.);
+        comparing.add(&original, PRIMARY_RIGHT - ORIGINAL_WIDTH, 76., ORIGINAL_WIDTH, 26.);
+        let original_wave = Waveform::new(
+            mtm,
+            rect(
+                ORIGINAL_WAVE_X,
+                HEIGHT - 76. - 11.,
+                PRIMARY_RIGHT - ORIGINAL_WIDTH - 12. - ORIGINAL_WAVE_X,
+                22.,
+            ),
+            ORIGINAL,
+        );
+        original_wave.setToolTip(Some(ns_string!(
+            "Your takes without Mic Lift. Click or drag to play from that point."
+        )));
+        comparing.view.addSubview(&original_wave);
         let caption = comparing.label("Max boost", 22., 108., 70., 11., false);
         caption.setTextColor(Some(&secondary()));
         let columns = (0..3)
@@ -399,9 +429,21 @@ impl Setup {
                     NSFontWeightSemibold
                 })));
                 play.setAlignment(NSTextAlignment::Left);
-                comparing.add(&play, x + 6., top + 18., 108., 26.);
-                let details = comparing.paragraph(x + 10., top + 54., 106., 42., 11.);
-                details.setMaximumNumberOfLines(3);
+                comparing.add(&play, x + 6., top + 16., 76., 24.);
+                let limit = comparing.label("", x + TILE_WIDTH - 96., top + 16., 86., 11., false);
+                limit.setAlignment(NSTextAlignment::Right);
+                limit.setTextColor(Some(&NSColor::systemOrangeColor()));
+                let wave = Waveform::new(
+                    mtm,
+                    rect(x + 10., HEIGHT - top - 42. - 11., TILE_WIDTH - 20., 22.),
+                    i,
+                );
+                wave.setToolTip(Some(ns_string!(
+                    "Level every 50 ms. Orange bars mark where the peak limiter cut more than 1 dB. Click or drag to play from that point."
+                )));
+                comparing.view.addSubview(&wave);
+                let details = comparing.paragraph(x + 10., top + 68., TILE_WIDTH - 20., 28., 11.);
+                details.setMaximumNumberOfLines(2);
                 let like = unsafe {
                     NSButton::checkboxWithTitle_target_action(
                         ns_string!("Sounds good"),
@@ -413,16 +455,18 @@ impl Setup {
                 like.setTag(i as isize);
                 like.setControlSize(NSControlSize::Small);
                 like.setFont(Some(&NSFont::systemFontOfSize(11.)));
-                comparing.add(&like, x + 8., top + 86., 108., 18.);
+                comparing.add(&like, x + 8., top + 89., 140., 16.);
                 Tile {
                     back,
                     play,
+                    limit,
+                    wave,
                     details,
                     like,
                 }
             })
             .collect();
-        let hint = comparing.paragraph(22., 454., 460., 34., 12.);
+        let hint = comparing.paragraph(MARGIN, 454., TRACK_WIDTH, 34., 12.);
         let back = comparing.button(app, "Takes", sel!(setupBack:));
         back.setImage(symbol("chevron.left").as_deref());
         comparing.add(&back, 22., 514., 120., 28.);
@@ -432,12 +476,13 @@ impl Setup {
         narrow.setToolTip(Some(ns_string!(
             "Try values closer together around the versions you checked."
         )));
-        comparing.add(&narrow, 214., 514., 134., 28.);
-        let choose_fill = comparing.surface(rect(356., 12., 126., 30.), &accent(), 9.);
+        let choose_x = PRIMARY_RIGHT - CHOOSE_WIDTH;
+        comparing.add(&narrow, choose_x - 8. - NARROW_WIDTH, 514., NARROW_WIDTH, 28.);
+        let choose_fill = comparing.surface(rect(choose_x, 12., CHOOSE_WIDTH, 30.), &accent(), 9.);
         let choose = comparing.button(app, "Use Selected", sel!(setupChoose:));
         primary_style(&choose);
         choose.setImage(symbol("checkmark").as_deref());
-        comparing.add(&choose, 356., 514., 126., 30.);
+        comparing.add(&choose, choose_x, 514., CHOOSE_WIDTH, 30.);
 
         page.view.addSubview(&takes.view);
         page.view.addSubview(&comparing.view);
@@ -446,7 +491,7 @@ impl Setup {
         cancel.setKeyEquivalent(ns_string!("\u{1b}"));
         cancel.setToolTip(Some(ns_string!("Back to the main page without changing settings")));
         page.add(&cancel, 76., 23., 84., 24.);
-        let title = page.label("Help Configure", 177., 23., 150., 14., true);
+        let title = page.label("Help Configure", (WIDTH - 150.) * 0.5, 23., 150., 14., true);
         title.setAlignment(NSTextAlignment::Center);
         page.view.setHidden(true);
         root.addSubview(&page.view);
@@ -469,6 +514,7 @@ impl Setup {
             comparing: comparing.view,
             round_title,
             original,
+            original_wave,
             columns,
             rows,
             tiles,
@@ -628,7 +674,28 @@ impl Setup {
             player.select(index);
             s.playing = Some(index);
         } else {
-            s.message = s.speak(index).err().unwrap_or_default();
+            s.message = s.speak(index, 0).err().unwrap_or_default();
+        }
+        drop(s);
+        self.render();
+    }
+
+    pub fn seek(&self, index: usize, fraction: f64) {
+        let mut s = self.state.borrow_mut();
+        let Some(current) = s.rounds.last() else {
+            return;
+        };
+        if current.round.variants.get(index).is_some_and(|v| v.same_as.is_some()) {
+            return;
+        }
+        let length = current.round.clips.first().map_or(0, Vec::len);
+        let position = ((fraction * length as f64) as usize).min(length.saturating_sub(1));
+        if let Some(player) = &s.player {
+            player.select(index);
+            player.seek(position);
+            s.playing = Some(index);
+        } else {
+            s.message = s.speak(index, position).err().unwrap_or_default();
         }
         drop(s);
         self.render();
@@ -836,6 +903,11 @@ impl Setup {
         for (label, boost) in self.rows.iter().zip(round.grid.boosts()) {
             show(label, &format!("+{} dB", decibels(boost)));
         }
+        let length = round.clips.first().map_or(1, Vec::len).max(1);
+        let progress = s
+            .player
+            .as_ref()
+            .map(|player| player.position() as f64 / length as f64);
         for (i, (tile, variant)) in self.tiles.iter().zip(&round.variants).enumerate() {
             let playing = s.playing == Some(i);
             let liked = current.liked[i];
@@ -861,19 +933,22 @@ impl Setup {
                     decibels(other.boost),
                     decibels(other.floor)
                 ),
-                None => {
-                    let mut text = format!(
-                        "Voice {} dBFS\nPauses {} dBFS",
-                        decibels(variant.voice),
-                        decibels(variant.pause)
-                    );
-                    if variant.limited >= 0.5 {
-                        text += &format!("\nLimiter {:.1} dB", variant.limited);
-                    }
-                    text
-                }
+                None => format!(
+                    "Voice {} dBFS\nPauses {} dBFS",
+                    decibels(variant.voice),
+                    decibels(variant.pause)
+                ),
             };
             show(&tile.details, &details);
+            let limit = if twin.is_none() && variant.limited >= 0.5 {
+                format!("Limiter {:.1} dB", variant.limited)
+            } else {
+                String::new()
+            };
+            show(&tile.limit, &limit);
+            tile.wave
+                .show(&variant.levels, &variant.limiting, twin.is_some());
+            tile.wave.play(progress.filter(|_| playing));
             let fill = if liked {
                 accent().colorWithAlphaComponent(0.22)
             } else {
@@ -883,6 +958,8 @@ impl Setup {
             tile.back.setBorderWidth(if playing { 1.5 } else { 0. });
         }
         let original = s.playing == Some(ORIGINAL);
+        self.original_wave.show(&round.original, &[], false);
+        self.original_wave.play(progress.filter(|_| original));
         self.original.setTitle(if original {
             ns_string!("Stop")
         } else {

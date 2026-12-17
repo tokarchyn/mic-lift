@@ -72,8 +72,21 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
-pub const WIDTH: f64 = 504.;
+pub const WIDTH: f64 = 656.;
 pub const HEIGHT: f64 = 541.;
+pub const MARGIN: f64 = 22.;
+const CONTROL_X: f64 = 165.;
+const READOUT_WIDTH: f64 = 93.;
+const READOUT_X: f64 = WIDTH - MARGIN - READOUT_WIDTH;
+const SLIDER_WIDTH: f64 = READOUT_X + 2. - CONTROL_X;
+const METER_X: f64 = 168.;
+const METER_WIDTH: f64 = READOUT_X - 1. - METER_X;
+const PICKER_WIDTH: f64 = WIDTH - MARGIN + 2. - CONTROL_X;
+const MODE_WIDTH: f64 = 161.;
+const START_WIDTH: f64 = 96.;
+const START_X: f64 = WIDTH - MARGIN - START_WIDTH;
+const RESET_X: f64 = START_X - 73.;
+const STATUS_WIDTH: f64 = RESET_X - 8. - MARGIN;
 
 pub fn accent() -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(1., 0.38, 0.345, 1.)
@@ -233,7 +246,7 @@ impl Panel {
             item
         };
         let readout = |row| {
-            let field = label("—", 389., row, 93., 12., false);
+            let field = label("—", READOUT_X, row, READOUT_WIDTH, 12., false);
             field.setAlignment(NSTextAlignment::Right);
             field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
                 12.,
@@ -255,7 +268,7 @@ impl Panel {
             let title = label(name, 46., row, 117., 13., false);
             title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             surface(
-                rect(168., HEIGHT - row - 4., 220., 8.),
+                rect(METER_X, HEIGHT - row - 4., METER_WIDTH, 8.),
                 &NSColor::colorWithWhite_alpha(1., 0.16),
                 2.,
             );
@@ -268,7 +281,7 @@ impl Panel {
             bar.setWarningFillColor(Some(&NSColor::systemOrangeColor()));
             bar.setCriticalFillColor(Some(&accent()));
             bar.setAccessibilityLabel(Some(&NSString::from_str(name)));
-            add(&bar, 168., row, 220., 10.);
+            add(&bar, METER_X, row, METER_WIDTH, 10.);
             Meter {
                 name: title,
                 bar,
@@ -291,7 +304,7 @@ impl Panel {
             control.setContinuous(true);
             control.setTrackFillColor(Some(&NSColor::labelColor()));
             control.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
-            add(&control, 165., row, 226., 24.);
+            add(&control, CONTROL_X, row, SLIDER_WIDTH, 24.);
             Slider {
                 label: label(name, 22., row, 140., 13., false),
                 control,
@@ -335,7 +348,7 @@ impl Panel {
         source.setToolTip(Some(ns_string!(
             "The microphone Mic Lift boosts and sends to BlackHole 2ch."
         )));
-        add(&source, 165., 168., 319., 26.);
+        add(&source, CONTROL_X, 168., PICKER_WIDTH, 26.);
 
         label("Mac microphone", 22., 201., 144., 13., false);
         let microphone =
@@ -344,7 +357,7 @@ impl Panel {
         microphone.setToolTip(Some(ns_string!(
             "Sets the default microphone for every app on this Mac."
         )));
-        add(&microphone, 165., 201., 319., 26.);
+        add(&microphone, CONTROL_X, 201., PICKER_WIDTH, 26.);
 
         label("Voice gain", 22., 262., 145., 14., true);
         let mode = unsafe {
@@ -364,7 +377,7 @@ impl Panel {
             SMART,
         );
         mode.setToolTip_forSegment(Some(ns_string!("Apply the same boost to all sounds.")), 1);
-        add(&mode, 323., 262., 161., 28.);
+        add(&mode, WIDTH - 20. - MODE_WIDTH, 262., MODE_WIDTH, 28.);
         let configure = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Help Configure…"),
@@ -401,11 +414,11 @@ impl Panel {
             "Smart gain backs off as the average signal approaches this level."
         )));
 
-        let low_cut = switch("75 Hz low cut", 22., 215.);
+        let low_cut = switch("75 Hz low cut", MARGIN, WIDTH * 0.5 - 37.);
         low_cut.setToolTip(Some(ns_string!(
             "Reduces low rumble. Leave off if your transmitter already filters bass."
         )));
-        let limiter = switch("Peak limiter", 277., 480.);
+        let limiter = switch("Peak limiter", WIDTH * 0.5 + 25., WIDTH - 24.);
         limiter.setToolTip(Some(ns_string!(
             "When off, only the 0 dBFS overload guard is active."
         )));
@@ -414,8 +427,8 @@ impl Panel {
         let status = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         status.setFont(Some(&NSFont::systemFontOfSize(12.)));
         status.setMaximumNumberOfLines(2);
-        status.setPreferredMaxLayoutWidth(283.);
-        add(&status, 22., 514., 283., 34.);
+        status.setPreferredMaxLayoutWidth(STATUS_WIDTH);
+        add(&status, MARGIN, 514., STATUS_WIDTH, 34.);
         let reset = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Reset"),
@@ -427,7 +440,7 @@ impl Panel {
         reset.setBordered(false);
         reset.setContentTintColor(Some(&secondary()));
         reset.setToolTip(Some(ns_string!("Restore default audio settings")));
-        add(&reset, 313., 514., 60., 28.);
+        add(&reset, RESET_X, 514., 60., 28.);
         let start = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Start"),
@@ -436,7 +449,7 @@ impl Panel {
                 mtm,
             )
         };
-        surface(rect(386., 12., 96., 30.), &accent(), 9.);
+        surface(rect(START_X, 12., START_WIDTH, 30.), &accent(), 9.);
         start.setBordered(false);
         start.setImagePosition(NSCellImagePosition::ImageLeft);
         start.setImageHugsTitle(true);
@@ -444,7 +457,7 @@ impl Panel {
         start.setFont(Some(&NSFont::systemFontOfSize_weight(13., unsafe {
             NSFontWeightSemibold
         })));
-        add(&start, 386., 514., 96., 30.);
+        add(&start, START_X, 514., START_WIDTH, 30.);
         window.center();
         let panel = Self {
             window,
@@ -638,7 +651,7 @@ impl Panel {
         self.status.setTextColor(Some(&color));
         let height = self.status.fittingSize().height;
         self.status
-            .setFrame(rect(22., 27. - height * 0.5, 283., height));
+            .setFrame(rect(MARGIN, 27. - height * 0.5, STATUS_WIDTH, height));
         self.start.setEnabled(!pending);
         self.start.setTitle(if live {
             ns_string!("Stop")

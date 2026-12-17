@@ -1,0 +1,157 @@
+use crate::{panel::accent, tune};
+use objc2::{
+    DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, sel,
+};
+use objc2_app_kit::{
+    NSApplication, NSColor, NSCompositingOperation, NSRectFillUsingOperation, NSResponder, NSView,
+};
+use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use std::cell::{Cell, RefCell};
+
+const QUIETEST: f32 = -72.0;
+const AUDIBLE_LIMITING: f32 = 1.0;
+const STRIDE: f64 = 3.0;
+
+#[derive(Default)]
+pub struct Trace {
+    heights: RefCell<Vec<f32>>,
+    limited: RefCell<Vec<bool>>,
+    played: Cell<Option<usize>>,
+    dimmed: Cell<bool>,
+    index: Cell<usize>,
+    clicked: Cell<f64>,
+}
+
+define_class!(
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MicLiftWaveform"]
+    #[ivars = Trace]
+    pub struct Waveform;
+
+    unsafe impl NSObjectProtocol for Waveform {}
+
+    impl Waveform {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            self.draw();
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _: &AnyObject) {
+            self.scrub();
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, _: &AnyObject) {
+            self.scrub();
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _: Option<&AnyObject>) -> bool {
+            true
+        }
+    }
+);
+
+impl Waveform {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect, index: usize) -> Retained<Self> {
+        let trace = Trace {
+            index: Cell::new(index),
+            ..Trace::default()
+        };
+        let this = Self::alloc(mtm).set_ivars(trace);
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    pub fn index(&self) -> usize {
+        self.ivars().index.get()
+    }
+
+    pub fn clicked(&self) -> f64 {
+        self.ivars().clicked.get()
+    }
+
+    fn scrub(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let point = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        let bounds = self.bounds();
+        let fraction = (point.x - bounds.origin.x) / bounds.size.width.max(1.);
+        self.ivars().clicked.set(fraction.clamp(0., 1.));
+        unsafe {
+            NSApplication::sharedApplication(self.mtm()).sendAction_to_from(
+                sel!(setupSeek:),
+                None,
+                Some(self),
+            )
+        };
+    }
+
+    fn count(&self) -> usize {
+        (self.bounds().size.width / STRIDE).floor().max(1.) as usize
+    }
+
+    pub fn show(&self, levels: &[f32], limiting: &[f32], dimmed: bool) {
+        let count = self.count();
+        let heights: Vec<f32> = tune::bars(levels, count)
+            .into_iter()
+            .map(|db| ((db - QUIETEST) / -QUIETEST).clamp(0.0, 1.0))
+            .collect();
+        let limited: Vec<bool> = tune::bars(limiting, count)
+            .into_iter()
+            .map(|db| db >= AUDIBLE_LIMITING)
+            .collect();
+        let trace = self.ivars();
+        if *trace.heights.borrow() != heights
+            || *trace.limited.borrow() != limited
+            || trace.dimmed.get() != dimmed
+        {
+            trace.heights.replace(heights);
+            trace.limited.replace(limited);
+            trace.dimmed.set(dimmed);
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    pub fn play(&self, progress: Option<f64>) {
+        let played = progress.map(|p| (p.clamp(0., 1.) * self.count() as f64).round() as usize);
+        if self.ivars().played.replace(played) != played {
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    fn draw(&self) {
+        let bounds = self.bounds();
+        let trace = self.ivars();
+        let played = trace.played.get();
+        let middle = bounds.origin.y + bounds.size.height * 0.5;
+        let (limited_color, played_color) = (NSColor::systemOrangeColor(), accent());
+        let idle_color = NSColor::colorWithWhite_alpha(1., if trace.dimmed.get() { 0.18 } else { 0.55 });
+        let limited = trace.limited.borrow();
+        for (i, &height) in trace.heights.borrow().iter().enumerate() {
+            let color = if limited.get(i).copied().unwrap_or(false) {
+                &limited_color
+            } else if played.is_some_and(|p| i < p) {
+                &played_color
+            } else {
+                &idle_color
+            };
+            color.set();
+            let bar = (f64::from(height) * bounds.size.height).max(1.);
+            NSRectFillUsingOperation(
+                NSRect::new(
+                    NSPoint::new(bounds.origin.x + i as f64 * STRIDE, middle - bar * 0.5),
+                    NSSize::new(STRIDE - 1., bar),
+                ),
+                NSCompositingOperation::SourceOver,
+            );
+        }
+    }
+}

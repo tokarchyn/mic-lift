@@ -6,6 +6,7 @@ mod setup;
 mod stream;
 mod tray;
 mod tune;
+mod waveform;
 
 use audio::Pipe;
 use block2::RcBlock;
@@ -26,6 +27,7 @@ use panel::Panel;
 use setup::Setup;
 use std::cell::{Cell, OnceCell, RefCell};
 use tray::Tray;
+use waveform::Waveform;
 
 #[derive(Default)]
 struct State {
@@ -174,6 +176,12 @@ define_class!(
         #[unsafe(method(setupPlay:))]
         fn setup_play(&self, button: &NSButton) {
             self.setup().play(button.tag() as usize);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(setupSeek:))]
+        fn setup_seek(&self, wave: &Waveform) {
+            self.setup().seek(wave.index(), wave.clicked());
             self.sync_ticker();
         }
 

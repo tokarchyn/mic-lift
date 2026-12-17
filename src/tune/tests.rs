@@ -200,6 +200,8 @@ fn rounds_hide_versions_that_sound_the_same() {
     };
     let round = Round::new(grid, &clip, Settings::default());
     assert_eq!(round.clips.len(), ORIGINAL + 1);
+    assert_eq!(round.original.len(), round.variants[0].levels.len());
+    assert!(round.variants.iter().all(|v| v.limiting.len() == v.levels.len()));
     assert!(round.clips.iter().all(|c| c.len() == clip.samples.len()));
     for (i, variant) in round.variants.iter().enumerate() {
         if i < 6 {
@@ -226,6 +228,29 @@ fn low_floor_lifts_the_room_in_pauses() {
     let round = Round::new(grid, &clip, Settings::default());
     let (open, gated) = (&round.variants[6], &round.variants[8]);
     assert!(open.pause > gated.pause + 20.0, "{} vs {}", open.pause, gated.pause);
+}
+
+#[test]
+fn bars_keep_the_loudest_window_in_each_span() {
+    assert_eq!(bars(&[1., 5., 2., 8., 3., 4.], 3), [5., 8., 4.]);
+    assert_eq!(bars(&[1., 2.], 4), [1., 1., 2., 2.]);
+    assert!(bars(&[], 4).is_empty());
+}
+
+#[test]
+fn limiter_activity_is_reported_per_window() {
+    let mut clip = vec![0.01; 4800];
+    clip.extend(vec![0.9; 4800]);
+    let settings = Settings {
+        smart: false,
+        boost_tenths: 0,
+        ..Settings::default()
+    };
+    let rendered = render(&clip, RATE, settings, 2400);
+    assert_eq!(rendered.samples.len(), clip.len());
+    assert_eq!(rendered.limiting.len(), 4);
+    assert!(rendered.limiting[0] < 0.01);
+    assert!(rendered.limiting[3] > 1.0);
 }
 
 #[test]

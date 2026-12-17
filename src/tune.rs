@@ -590,20 +590,54 @@ pub struct Variant {
     pub voice: f32,
     pub pause: f32,
     pub limited: f32,
+    pub levels: Vec<f32>,
+    pub limiting: Vec<f32>,
     pub same_as: Option<usize>,
 }
 
 pub struct Round {
     pub grid: Grid,
     pub variants: Vec<Variant>,
+    pub original: Vec<f32>,
     pub clips: Arc<Vec<Vec<f32>>>,
     pub rate: f64,
 }
 
-pub fn render(samples: &[f32], rate: f64, settings: Settings) -> (Vec<f32>, f32) {
+pub struct Rendered {
+    pub samples: Vec<f32>,
+    pub limiting: Vec<f32>,
+}
+
+pub fn render(samples: &[f32], rate: f64, settings: Settings, window: usize) -> Rendered {
     let mut processor = Processor::new(rate, settings);
-    let output = samples.iter().map(|&x| processor.process(x)).collect();
-    (output, -db(1.0 - processor.peaks.reduction))
+    let mut output = Vec::with_capacity(samples.len());
+    let mut limiting = vec![];
+    for chunk in samples.chunks(window.max(1)) {
+        output.extend(chunk.iter().map(|&x| processor.process(x)));
+        let peaks = std::mem::take(&mut processor.peaks);
+        limiting.push(-db(1.0 - peaks.reduction));
+    }
+    Rendered {
+        samples: output,
+        limiting,
+    }
+}
+
+pub fn bars(values: &[f32], count: usize) -> Vec<f32> {
+    let len = values.len();
+    if len == 0 {
+        return vec![];
+    }
+    (0..count)
+        .map(|i| {
+            let start = i * len / count;
+            let end = ((i + 1) * len / count).max(start + 1);
+            values[start..end]
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max)
+        })
+        .collect()
 }
 
 fn windows(samples: &[f32], size: usize) -> Vec<f32> {
@@ -622,7 +656,8 @@ fn sounds_same(a: &[f32], b: &[f32]) -> bool {
 impl Round {
     pub fn new(grid: Grid, clip: &TestClip, base: Settings) -> Self {
         let cells = grid.cells();
-        let rendered: Vec<(Vec<f32>, f32)> = thread::scope(|scope| {
+        let size = (clip.rate * WINDOW_SECONDS) as usize;
+        let rendered: Vec<Rendered> = thread::scope(|scope| {
             let jobs: Vec<_> = cells
                 .iter()
                 .map(|&(boost, floor)| {
@@ -632,45 +667,47 @@ impl Round {
                         floor: floor as i8,
                         ..base
                     };
-                    scope.spawn(move || render(&clip.samples, clip.rate, settings))
+                    scope.spawn(move || render(&clip.samples, clip.rate, settings, size))
                 })
                 .collect();
             jobs.into_iter().map(|job| job.join().unwrap()).collect()
         });
-        let size = (clip.rate * WINDOW_SECONDS) as usize;
-        let levels: Vec<Vec<f32>> = rendered.iter().map(|(s, _)| windows(s, size)).collect();
+        let mut clips = vec![];
         let mut variants: Vec<Variant> = cells
             .iter()
-            .zip(&rendered)
-            .zip(&levels)
-            .map(|((&(boost, floor), &(_, limited)), windows)| {
-                let pause = (clip.pause.start / size).min(windows.len())
-                    ..(clip.pause.end / size).min(windows.len());
+            .zip(rendered)
+            .map(|(&(boost, floor), rendered)| {
+                let levels = windows(&rendered.samples, size);
+                let pause = (clip.pause.start / size).min(levels.len())
+                    ..(clip.pause.end / size).min(levels.len());
+                clips.push(rendered.samples);
                 Variant {
                     boost,
                     floor,
-                    voice: percentile(windows.iter().copied(), 0.9),
-                    pause: median(windows[pause].iter().copied()),
-                    limited,
+                    voice: percentile(levels.iter().copied(), 0.9),
+                    pause: median(levels[pause].iter().copied()),
+                    limited: rendered.limiting.iter().copied().fold(0.0, f32::max),
+                    levels,
+                    limiting: rendered.limiting,
                     same_as: None,
                 }
             })
             .collect();
         let mut kept: Vec<usize> = vec![];
-        for i in (0..cells.len()).rev() {
+        for i in (0..variants.len()).rev() {
             match kept
                 .iter()
-                .find(|&&j| sounds_same(&levels[i], &levels[j]))
+                .find(|&&j| sounds_same(&variants[i].levels, &variants[j].levels))
             {
                 Some(&j) => variants[i].same_as = Some(j),
                 None => kept.push(i),
             }
         }
-        let mut clips: Vec<Vec<f32>> = rendered.into_iter().map(|(s, _)| s).collect();
         clips.push(clip.samples.clone());
         Self {
             grid,
             variants,
+            original: windows(&clip.samples, size),
             clips: Arc::new(clips),
             rate: clip.rate,
         }
