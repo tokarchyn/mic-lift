@@ -1,4 +1,10 @@
-use crate::{App, dsp::Settings, stream::Levels, waveform::Waveform};
+use crate::{
+    App,
+    dsp::Settings,
+    help::{Help, Topic},
+    stream::Levels,
+    waveform::Waveform,
+};
 use objc2::{
     MainThreadOnly,
     rc::Retained,
@@ -84,6 +90,7 @@ const HOME_HEIGHT: f64 = 778.;
 const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
+const SETTING_ROWS: [f64; 3] = [613., 660., 707.];
 
 fn home_y(height: f64, row: f64) -> f64 {
     ((HOME_HEIGHT - row) * (height - 40.) / (HOME_HEIGHT - 40.)).round()
@@ -171,7 +178,6 @@ impl Meter {
 }
 
 struct Slider {
-    label: Label,
     control: Retained<NSSlider>,
     value: Label,
 }
@@ -181,7 +187,6 @@ impl Slider {
         self.control.setEnabled(enabled);
         let opacity = if enabled { 1. } else { 0.45 };
         self.control.setAlphaValue(opacity);
-        self.label.setAlphaValue(opacity);
         let text = if enabled {
             format!("{db} dBFS")
         } else {
@@ -207,8 +212,12 @@ pub struct Panel {
     pub ignored: Retained<NSPopUpButton>,
     input: Meter,
     output: Meter,
+    help: Help,
     mode: Retained<NSSegmentedControl>,
     gain: Slider,
+    gain_label: Label,
+    gain_info: Retained<NSButton>,
+    smart_labels: [Label; 2],
     floor: Slider,
     goal: Slider,
     peak: Slider,
@@ -521,12 +530,16 @@ impl Panel {
         for row in [446., 489., 532.] {
             divider(row);
         }
+        // Keep both device names in one column, clear of the live dBFS values.
+        let readout_end = 448.;
+        let device_x = readout_end + 12.;
+        let device_width = RIGHT - device_x;
         let meter = |name, row, color: Retained<NSColor>| {
             label(name, LEFT, row, 132., 13., false);
             let track = rect(211., y(row) - 3., METER_WIDTH, 6.);
             surface(&view, track, &NSColor::colorWithWhite_alpha(1., 0.12), 3.);
             let bar = surface(&view, track, &color, 3.);
-            let value = readout(448., row, 80.);
+            let value = readout(readout_end, row, 80.);
             value.setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} peak"))));
             Meter {
                 bar,
@@ -536,21 +549,41 @@ impl Panel {
             }
         };
         let input = meter("Source microphone", 467., secondary());
-        let source = picker("Source microphone", 467., 182., false);
+        let source = picker("Source microphone", 467., device_width, false);
         let output = meter("Enhanced output", 510., accent());
+        // Match the native picker's text edge, leaving space for its chevrons.
+        let chevrons = 12.;
         let destination = label(
             "Mic Lift Enhanced",
-            460.,
+            device_x,
             510.,
-            RIGHT - 460. - 20.,
+            device_width - chevrons,
             13.,
             false,
         );
         destination.setTextColor(Some(&NSColor::labelColor()));
         destination.setAlignment(NSTextAlignment::Right);
 
-        surface(&view, rect(416., y(734.), 1., y(553.) - y(734.)), &rule, 0.);
-        label("Voice gain", LEFT, 567., 105., 13., true);
+        // Keep the processing controls on the same three rows as the gain controls.
+        let [first, second, third] = SETTING_ROWS;
+        let split = 416.;
+        let gain_end = 395.;
+        let processing_x = 438.;
+        surface(
+            &view,
+            rect(split, y(734.), 1., y(553.) - y(734.)),
+            &rule,
+            0.,
+        );
+        let mut help = Help::new(mtm);
+        let mut setting_label = |topic: Topic, x, row, bold| {
+            let width = if bold { 145. } else { 105. };
+            let item = label(topic.title(Settings::default()), x, row, width, 13., bold);
+            let info = help.button(app, topic);
+            add(&info, x + item.fittingSize().width, row, 22., 22.);
+            (item, info)
+        };
+        setting_label(Topic::Gain, LEFT, 567., true);
         let mode = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &NSArray::from_slice(&[ns_string!("Smart"), ns_string!("Manual")]),
@@ -562,15 +595,8 @@ impl Panel {
         };
         mode.setSegmentDistribution(NSSegmentDistribution::FillEqually);
         mode.setAccessibilityLabel(Some(ns_string!("Voice gain mode")));
-        mode.setToolTip_forSegment(
-            Some(ns_string!(
-                "Boost quiet speech and back off for louder voices."
-            )),
-            SMART,
-        );
-        mode.setToolTip_forSegment(Some(ns_string!("Apply the same boost to all sounds.")), 1);
-        add(&mode, 247., 567., 150., 28.);
-        let slider = |name, accessible, row, min, max, stacked: bool| {
+        add(&mode, gain_end - 148., 567., 150., 28.);
+        let slider = |accessible: &str, x, end, row, min, max| {
             let control = unsafe {
                 NSSlider::sliderWithValue_minValue_maxValue_target_action(
                     min,
@@ -585,62 +611,40 @@ impl Panel {
             control.setControlSize(NSControlSize::Small);
             control.setTrackFillColor(Some(&accent()));
             control.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
-            let (left, end) = if stacked {
-                add(&control, 435., row + 23., 203., 20.);
-                (438., RIGHT)
-            } else {
-                add(&control, 159., row, 166., 20.);
-                (LEFT, 395.)
-            };
+            let value_width = 70.;
+            add(&control, x, row, end - x - value_width, 20.);
             Slider {
-                label: label(name, left, row, 85., 13., false),
                 control,
-                value: readout(end, row, 70.),
+                value: readout(end, row, value_width),
             }
         };
-        let gain = slider("Max boost", "Boost in decibels", 611., 0., 60., false);
+        let (gain_label, gain_info) = setting_label(Topic::Boost, LEFT, first, false);
+        let gain = slider("Max boost in dB", 202., gain_end, first, 0., 60.);
         gain.value.setTextColor(Some(&accent()));
+        let (floor_label, _) = setting_label(Topic::Threshold, LEFT, second, false);
         let floor = slider(
-            "Quiet floor",
-            "Quiet floor in dBFS",
-            652.,
+            "Boost threshold in dBFS",
+            202.,
+            gain_end,
+            second,
             -90.,
             -30.,
-            false,
         );
-        floor.control.setToolTip(Some(ns_string!(
-            "Set just above the room level during a pause. Below this level, boost fades to zero."
-        )));
-        let goal = slider(
-            "Voice target",
-            "Voice target in dBFS",
-            693.,
-            -30.,
-            -12.,
-            false,
-        );
-        goal.control.setToolTip(Some(ns_string!(
-            "Smart gain backs off as the average signal approaches this level."
-        )));
+        let (goal_label, _) = setting_label(Topic::Target, LEFT, third, false);
+        let goal = slider("Target loudness in dBFS", 202., gain_end, third, -30., -12.);
 
-        label("Filters", 438., 567., 130., 13., true);
-        label("75 Hz low cut", 438., 611., 130., 13., false);
-        let low_cut = switch("75 Hz low cut", 611., sel!(adjust:));
-        low_cut.setToolTip(Some(ns_string!(
-            "Reduces low rumble. Leave off if your transmitter already filters bass."
-        )));
-        label("Peak limiter", 438., 652., 130., 13., false);
-        let limiter = switch("Peak limiter", 652., sel!(adjust:));
-        limiter.setToolTip(Some(ns_string!(
-            "When off, only the 0 dBFS overload guard is active."
-        )));
+        setting_label(Topic::Processing, processing_x, 567., true);
+        setting_label(Topic::Rumble, processing_x, first, false);
+        let low_cut = switch("Reduce rumble", first, sel!(adjust:));
+        setting_label(Topic::Limiter, processing_x, second, false);
+        let limiter = switch("Peak limiter", second, sel!(adjust:));
         let peak = slider(
-            "Peak ceiling",
-            "Peak ceiling in dBFS",
-            686.,
+            "Peak limiter ceiling in dBFS",
+            processing_x,
+            RIGHT,
+            third,
             -12.,
             -1.,
-            true,
         );
         window.center();
         let panel = Self {
@@ -659,8 +663,12 @@ impl Panel {
             ignored,
             input,
             output,
+            help,
             mode,
             gain,
+            gain_label,
+            gain_info,
+            smart_labels: [floor_label, goal_label],
             floor,
             goal,
             peak,
@@ -802,6 +810,10 @@ impl Panel {
         self.settings.get()
     }
 
+    pub fn show_help(&self, sender: &NSButton) {
+        self.help.show(sender, self.settings());
+    }
+
     pub fn adjust(&self) {
         let mut s = self.settings();
         s.boost_tenths = (self.gain.control.doubleValue() * 10.).round() as u16;
@@ -820,16 +832,23 @@ impl Panel {
         };
         self.settings.set(s);
         let high = !s.smart && s.boost() > 24.;
-        self.gain.label.setStringValue(if high {
-            ns_string!("High boost")
-        } else if s.smart {
-            ns_string!("Max boost")
-        } else {
-            ns_string!("Fixed boost")
-        });
+        let name = Topic::Boost.title(s);
+        self.gain_label.setStringValue(&NSString::from_str(name));
+        self.gain
+            .control
+            .setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} in dB"))));
+        self.gain_info
+            .setAccessibilityLabel(Some(&NSString::from_str(&format!("About {name}"))));
+        self.gain_info.setFrameOrigin(NSPoint::new(
+            LEFT + self.gain_label.fittingSize().width,
+            self.gain_info.frame().origin.y,
+        ));
         self.gain
             .value
             .setStringValue(&NSString::from_str(&format!("+{:.1} dB", s.boost())));
+        for label in &self.smart_labels {
+            label.setAlphaValue(if s.smart { 1. } else { 0.45 });
+        }
         self.floor.show(s.floor, s.smart);
         self.goal.show(s.goal, s.smart);
         self.peak.show(s.peak, s.peak < 0);
@@ -838,12 +857,7 @@ impl Panel {
         } else {
             secondary()
         };
-        self.gain.label.setTextColor(Some(&color));
-        self.gain.control.setToolTip(Some(if s.smart {
-            ns_string!("Maximum boost for quiet speech.")
-        } else {
-            ns_string!("High fixed gain amplifies room noise and may cause heavy limiting.")
-        }));
+        self.gain_label.setTextColor(Some(&color));
         self.save();
     }
 
@@ -956,9 +970,11 @@ mod tests {
             assert!(y(105.) - y(171.) >= 50.);
             assert!(y(219.) - y(271.) >= 36.);
             assert!(y(446.) - y(489.) >= 32.);
-            assert!(y(652.) - y(686.) >= 24.);
-            assert!(y(686.) - y(709.) >= 18.);
-            assert!(y(709.) - y(754.) >= 28.);
+            let [first, second, third] = SETTING_ROWS;
+            assert!(y(567.) - y(first) >= 34.);
+            assert!(y(first) - y(second) >= 34.);
+            assert!(y(second) - y(third) >= 34.);
+            assert!(y(third) - y(754.) >= 34.);
         }
     }
 

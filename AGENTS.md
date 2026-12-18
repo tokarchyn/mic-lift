@@ -1,6 +1,7 @@
 # Mic Lift
 
-- Always work in `/Users/tokarchyn/Documents/GitHub/mic-lift` on `main`, never in a `.claude/worktrees` worktree. Worktree builds are slow.
+- Continue in the checkout where the work started. Separate Git worktrees are welcome for independent changes.
+- For a new worktree on the same APFS volume, reuse Cargo artifacts before the first build. When Cargo is idle and the destination has no `target/`, use macOS `clonefile(2)` to clone the existing checkout’s `target/` directory into the new worktree. This gives each checkout an independent, writable cache that shares unchanged disk blocks. Keep existing caches intact. If cloning is unavailable, let Cargo build locally. Avoid hard links, symlinks and full cache copies.
 - Mic Lift is a macOS 14+ menu bar app written in Rust (AppKit, Core Audio and AVFoundation through objc2).
 - Build with `./build.sh`, test with `./test.sh`.
 - Check devices without starting audio: `"build/Mic Lift.app/Contents/MacOS/MicLift" --check`.

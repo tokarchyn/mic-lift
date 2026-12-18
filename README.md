@@ -150,8 +150,8 @@ One-time setup, with a paid Apple Developer Program membership:
    that follows the Mac’s default microphone hears the boosted voice.
    In apps where you chose a specific microphone, select **Mic Lift Enhanced**.
 3. Leave **Smart** on and start with **Max boost** at +15.6 dB.
-   During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
-   above that reading, then speak softly. Lower the floor if quiet words
+   During a pause, watch **Input RMS**. Set **Boost threshold** a few dB
+   above that reading, then speak softly. Lower the threshold if quiet words
    need more lift. Raise it if room noise gets boosted.
 
 ## Menu bar
@@ -237,6 +237,9 @@ source microphone into it. Turning it off, or quitting Mic Lift, switches
 the Mac microphone back to the source microphone, because Mic Lift Enhanced
 is silent without Mic Lift. Muting and unmuting never switch microphones.
 
+Click the information icons beside **Voice gain**, **Audio processing** or
+any of their settings for an explanation and a listening example.
+
 ## Startup and saved state
 
 **Open at Login** in the menu uses the [macOS login item service](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp)
@@ -283,8 +286,9 @@ Click **Tune your voice…** to find Smart settings for the selected microphone.
 If enhancement is running, your microphone still feeds Mic Lift Enhanced during setup.
 
 1. **Record** a few seconds of room tone, then speak normally, quietly and
-   loudly. Follow the prompts as the guide advances. Click a completed take
-   to redo it. Mic Lift keeps the takes in memory and never saves them to disk.
+   loudly. Select any take to preview its prompt. **Start recording** guides you
+   through the takes in order. To replace one, select it and click **Record again**.
+   Mic Lift keeps recordings in memory and discards them when you leave tuning.
 2. **Compare** up to six versions of the same clip. Switch between samples
    during playback to hear the same moment, or focus on a single section.
    **Settings** hides or shows the numbers. Pick two favorites, then choose
@@ -293,28 +297,29 @@ If enhancement is running, your microphone still feeds Mic Lift Enhanced during 
    Compare the result with the original, then click **Apply** to save it
    for this microphone. **Cancel** leaves your settings unchanged.
 
-Mic Lift tries up to 27 combinations of max boost, quiet floor and voice
-target. It keeps your low cut and limiter settings, skips near-duplicates,
+Mic Lift tries up to 27 combinations of max boost, boost threshold and
+target loudness. It keeps your rumble and limiter settings, skips near-duplicates,
 and rejects versions that raise steady room noise by more than 6 dB or
 need more than 3 dB of peak limiting. Fewer choices can mean fewer steps.
 
 - **Smart** uses the input level after the optional filter. Below the
-  quiet floor (default −55 dBFS), extra gain fades to zero. Boost fades
-  in over the next 12 dB. It backs off as the signal approaches the voice
-  target (default −18 dBFS RMS) or peaks approach −6 dBFS. The target
+  **Boost threshold** (default −55 dBFS), extra gain fades to zero. Boost fades
+  in over the next 12 dB. It backs off as the signal approaches the
+  **Target loudness** (default −18 dBFS RMS) or peaks approach −6 dBFS. The target
   controls how much gain to add. Louder audio passes through to the limiter.
   This is level detection, so loud room sounds can also trigger it.
 - **Max boost** sets the most Smart can add, up to +60 dB. Raise it
   gradually if the applied boost reaches the cap and speech is still too
   quiet. +60 dB multiplies amplitude by 1,000, including background noise.
-- **Manual** applies fixed gain. For the 1.2 sound use +15.6 dB, low cut
+- **Manual** applies fixed gain. For the 1.2 sound use +15.6 dB, **Reduce rumble**
   off and the limiter at −2 dBFS. When switching to Manual, any Smart
   maximum above +24 dB resets to +15.6 dB.
-- **75 Hz low cut** reduces rumble. Leave it off if the transmitter
-  already filters bass.
-- **Peak limiter** sets the final sample ceiling from −12 to −1 dBFS
-  (default −2). When off, a 0 dBFS overload guard remains.
-  If reduction is constant, lower the gain or voice target.
+- **Reduce rumble** uses a 75 Hz low cut to soften wind noise, footsteps
+  and desk vibrations. Leave it off if the transmitter already filters bass.
+- **Peak limiter** catches sudden loud sounds such as coughs or laughter.
+  The slider sets the ceiling from −12 to −1 dBFS (default −2). When the limiter
+  is off, a 0 dBFS overload guard remains. If reduction is constant,
+  lower the gain or target loudness.
 
 **Reset** restores the audio defaults. Mic Lift remembers the audio
 controls across launches.

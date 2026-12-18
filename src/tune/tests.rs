@@ -112,10 +112,61 @@ fn guided_takes_measure_room_and_voice_levels() {
     assert_eq!(too_soft.message, "Louder, with more energy");
     speak_after_grace(&mut guide, &mut mic, Step::Loud, -30.0);
 
-    assert!(guide.complete());
+    assert_eq!(guide.next(), None);
     let clip = guide.test_clip().unwrap();
     assert_eq!(clip.pause.len(), (PAUSE_SECONDS * RATE) as usize);
     assert!(clip.samples.len() > clip.pause.end + 2 * (SPEECH_SECONDS * RATE) as usize);
+}
+
+#[test]
+fn short_reading_prompts_after_a_pause_and_keeps_progress() {
+    let mut guide = Guide::new(RATE);
+    let mut mic = Mic::default();
+    guide.begin(Step::Room);
+    until_done(&mut guide, &mut mic, None);
+    guide.begin(Step::Normal);
+    let silent = feed(&mut guide, &mut mic, None, 100);
+    assert_eq!(silent.message, "No voice detected · Check your microphone");
+
+    let first = feed(&mut guide, &mut mic, Some(-40.), 24);
+    assert!((0.5..1.).contains(&first.progress));
+    let brief = feed(&mut guide, &mut mic, None, 12);
+    assert_ne!(brief.tone, Tone::Warning);
+    let repeat = feed(&mut guide, &mut mic, None, 10);
+    assert_eq!(repeat.tone, Tone::Warning);
+    assert_eq!(repeat.message, "Please read the sentence again");
+    assert_eq!(repeat.progress, first.progress);
+    assert_eq!(feed(&mut guide, &mut mic, None, 90).message, repeat.message);
+
+    let resumed = feed(&mut guide, &mut mic, Some(-40.), 1);
+    assert_eq!(resumed.tone, Tone::Good);
+    assert!(resumed.progress > first.progress);
+    let full = feed(&mut guide, &mut mic, Some(-40.), 20);
+    assert_eq!(full.progress, 1.);
+    until_done(&mut guide, &mut mic, None);
+    assert_eq!(guide.next(), Some(Step::Quiet));
+}
+
+#[test]
+fn out_of_range_readings_prompt_for_another_attempt() {
+    let mut guide = Guide::new(RATE);
+    let mut mic = Mic::default();
+    guide.begin(Step::Room);
+    until_done(&mut guide, &mut mic, None);
+    speak(&mut guide, &mut mic, Step::Normal, -40.);
+    for step in [Step::Quiet, Step::Loud] {
+        guide.begin(step);
+        feed(&mut guide, &mut mic, None, 9);
+        feed(&mut guide, &mut mic, Some(-40.), 1);
+        assert_ne!(
+            feed(&mut guide, &mut mic, None, 25).message,
+            "Please read the sentence again"
+        );
+        feed(&mut guide, &mut mic, Some(-40.), 30);
+        let feedback = feed(&mut guide, &mut mic, None, 22);
+        assert_eq!(feedback.progress, 0.);
+        assert_eq!(feedback.message, "Please read the sentence again");
+    }
 }
 
 #[test]

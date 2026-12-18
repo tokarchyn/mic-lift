@@ -1,6 +1,7 @@
 mod audio;
 mod devices;
 mod dsp;
+mod help;
 mod icon;
 mod mute;
 mod panel;
@@ -185,6 +186,11 @@ define_class!(
             self.apply();
         }
 
+        #[unsafe(method(settingHelp:))]
+        fn setting_help(&self, sender: &NSButton) {
+            self.panel().show_help(sender);
+        }
+
         #[unsafe(method(adjust:))]
         fn adjust(&self, _: &AnyObject) {
             self.panel().adjust();
@@ -211,7 +217,13 @@ define_class!(
         }
 
         #[unsafe(method(setupCancel:))]
-        fn setup_cancel(&self, _: &AnyObject) { self.leave_setup(); }
+        fn setup_cancel(&self, _: &AnyObject) {
+            if self.setup().cancel_retake() {
+                self.sync_ticker();
+            } else {
+                self.leave_setup();
+            }
+        }
 
         #[unsafe(method(setupRecord:))]
         fn setup_record(&self, _: &AnyObject) {
@@ -221,7 +233,13 @@ define_class!(
 
         #[unsafe(method(setupStep:))]
         fn setup_step(&self, button: &NSButton) {
-            self.setup().redo(button.tag() as usize, recording_source);
+            self.setup().select_take(button.tag() as usize);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(setupRedo:))]
+        fn setup_redo(&self, _: &AnyObject) {
+            self.setup().redo(recording_source);
             self.sync_ticker();
         }
 
@@ -452,6 +470,8 @@ impl App {
             }
             popup.selectItemAtIndex(0);
         }
+        self.setup()
+            .show_source(title.as_deref().unwrap_or("No microphone selected"));
         self.panel().source.setToolTip(Some(&NSString::from_str(
             title.as_deref().unwrap_or("Choose a source microphone"),
         )));
