@@ -130,6 +130,23 @@ impl Waveform {
         }
     }
 
+    // Home reads one peak per meter tick. Keep only the visible history,
+    // without copying audio samples or doing work in the audio callback.
+    pub fn push_peak(&self, db: f32) {
+        let trace = self.ivars();
+        let mut heights = trace.heights.borrow_mut();
+        heights.resize(self.count(), 0.);
+        heights.rotate_left(1);
+        *heights.last_mut().unwrap() = ((db + 60.) / 60.).clamp(0., 1.).powf(1.55);
+        trace.selected.set(true);
+        self.setNeedsDisplay(true);
+    }
+
+    pub fn clear_peaks(&self) {
+        self.ivars().heights.borrow_mut().clear();
+        self.push_peak(-120.);
+    }
+
     pub fn play(&self, progress: Option<f64>) {
         let played = progress.map(|p| (p.clamp(0., 1.) * self.count() as f64).round() as usize);
         if self.ivars().played.replace(played) != played {

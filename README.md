@@ -48,8 +48,8 @@ The exclamation mark takes the sparkle’s place while enhancement is on.
 
 ## Muting all microphones
 
-**Mute All Microphones** in the menu bar mutes every microphone macOS can
-mute, including Mic Lift Enhanced, and shows a checkmark. Choose it again to
+Turn on **Mute all microphones** in the window or menu bar to mute every
+microphone macOS can mute, including Mic Lift Enhanced. Turn it off to
 unmute them.
 Apps where you chose a specific microphone are muted too. Some devices,
 such as the Wireless GO RX, have no mute control. The menu lists them as
@@ -72,7 +72,7 @@ stops and the menu says, for example, **Another app keeps turning on
 Shure MVX2U**. Choose **Try Again** once that app lets go, or ignore the
 microphone.
 
-**Ignored Microphones** in the menu bar and **Ignore** in the window list
+**Ignored microphones** in the window and menu bar lists
 every microphone. Click one to ignore it or stop ignoring it. Mic Lift
 never mutes or unmutes an ignored microphone and never warns about it,
 even when it is the Mac microphone. Ignore a microphone that can’t be
@@ -109,12 +109,16 @@ elsewhere.
 
 ## Enhancement
 
-Enhancement is a switch of its own: **Start** and **Stop** in the window,
-**Enhancement** in the menu bar, checked while it is on.
+Use **Enhancement** in the window or menu bar to turn voice processing on or off.
+The waveform shows recent output peaks. Compare the **Source microphone**
+and **Enhanced output** meters to see how much the levels change.
 Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
 source microphone into it. Turning it off, or quitting Mic Lift, switches
 the Mac microphone back to the source microphone, because Mic Lift Enhanced
 is silent without Mic Lift. Muting and unmuting never switch microphones.
+
+Click the information icons beside **Voice gain**, **Audio processing** or
+any of their settings for an explanation and a listening example.
 
 ## Startup and saved state
 
@@ -127,7 +131,7 @@ quit, it starts again the next time Mic Lift opens and the controls stay
 hidden. If the source microphone or Mic Lift Enhanced is unavailable, the
 window shows the issue. An error, such as the source disconnecting, doesn’t turn
 enhancement off. Mic Lift starts again when you connect a microphone or
-choose another source. **Stop** keeps enhancement off next time.
+choose another source. Turn off **Enhancement** to keep it off next time.
 
 Leave enhancement on and turn on **Open at Login** to start boosting at login.
 
@@ -168,8 +172,9 @@ Click **Tune your voice…** to find Smart settings for the selected microphone.
 If enhancement is running, your microphone still feeds Mic Lift Enhanced during setup.
 
 1. **Record** a few seconds of room tone, then speak normally, quietly and
-   loudly. Follow the prompts as the guide advances. Click a completed take
-   to redo it. Mic Lift keeps the takes in memory and never saves them to disk.
+   loudly. Select any take to preview its prompt. **Start recording** guides you
+   through the takes in order. To replace one, select it and click **Record again**.
+   Mic Lift keeps recordings in memory and discards them when you leave tuning.
 2. **Compare** up to six versions of the same clip. Switch between samples
    during playback to hear the same moment, or focus on a single section.
    **Settings** hides or shows the numbers. Pick two favorites, then choose
@@ -178,28 +183,29 @@ If enhancement is running, your microphone still feeds Mic Lift Enhanced during 
    Compare the result with the original, then click **Apply** to save it
    for this microphone. **Cancel** leaves your settings unchanged.
 
-Mic Lift tries up to 27 combinations of max boost, quiet floor and voice
-target. It keeps your low cut and limiter settings, skips near-duplicates,
+Mic Lift tries up to 27 combinations of max boost, boost threshold and
+target loudness. It keeps your rumble and limiter settings, skips near-duplicates,
 and rejects versions that raise steady room noise by more than 6 dB or
 need more than 3 dB of peak limiting. Fewer choices can mean fewer steps.
 
 - **Smart** uses the input level after the optional filter. Below the
-  quiet floor (default −55 dBFS), extra gain fades to zero. Boost fades
-  in over the next 12 dB. It backs off as the signal approaches the voice
-  target (default −18 dBFS RMS) or peaks approach −6 dBFS. The target
+  **Boost threshold** (default −55 dBFS), extra gain fades to zero. Boost fades
+  in over the next 12 dB. It backs off as the signal approaches the
+  **Target loudness** (default −18 dBFS RMS) or peaks approach −6 dBFS. The target
   controls how much gain to add. Louder audio passes through to the limiter.
   This is level detection, so loud room sounds can also trigger it.
 - **Max boost** sets the most Smart can add, up to +60 dB. Raise it
   gradually if the applied boost reaches the cap and speech is still too
   quiet. +60 dB multiplies amplitude by 1,000, including background noise.
-- **Manual** applies fixed gain. For the 1.2 sound use +15.6 dB, low cut
+- **Manual** applies fixed gain. For the 1.2 sound use +15.6 dB, **Reduce rumble**
   off and the limiter at −2 dBFS. When switching to Manual, any Smart
   maximum above +24 dB resets to +15.6 dB.
-- **75 Hz low cut** reduces rumble. Leave it off if the transmitter
-  already filters bass.
-- **Peak limiter** sets the final sample ceiling from −12 to −1 dBFS
-  (default −2). When off, a 0 dBFS overload guard remains.
-  If reduction is constant, lower the gain or voice target.
+- **Reduce rumble** uses a 75 Hz low cut to soften wind noise, footsteps
+  and desk vibrations. Leave it off if the transmitter already filters bass.
+- **Peak limiter** catches sudden loud sounds such as coughs or laughter.
+  The slider sets the ceiling from −12 to −1 dBFS (default −2). When the limiter
+  is off, a 0 dBFS overload guard remains. If reduction is constant,
+  lower the gain or target loudness.
 
 **Reset** restores the audio defaults. Mic Lift remembers the audio
 controls across launches.

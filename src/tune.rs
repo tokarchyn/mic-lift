@@ -10,9 +10,11 @@ const FLOOR_LIMITS: (f32, f32) = (-90.0, -30.0);
 const FIRST_SPAN: f32 = 12.0;
 
 const GRACE: f64 = 0.5;
-const ROOM_SECONDS: f64 = 3.0;
+pub const ROOM_SECONDS: f64 = 3.0;
 const SPEECH_SECONDS: f64 = 2.5;
 const END_PAUSE: f64 = 0.6;
+const REPEAT_PAUSE: f64 = 1.2;
+const MIN_ATTEMPT: f64 = 0.25;
 const OVERTIME: f64 = 8.0;
 const SILENT_WARNING: f64 = 5.0;
 const LEAD_IN: f64 = 0.4;
@@ -45,36 +47,21 @@ impl Step {
 
     pub fn instruction(self) -> &'static str {
         match self {
-            Self::Room => "Stay silent for 3 seconds",
-            Self::Normal => "Read this in your usual call voice",
-            Self::Quiet => "Now say this softly, as if leaning back",
-            Self::Loud => "Now say this with energy, as if laughing",
+            Self::Room => "When recording starts",
+            Self::Normal => "Use your usual voice",
+            Self::Quiet => "Speak softly",
+            Self::Loud => "Speak with energy",
         }
     }
 
     pub fn phrase(self) -> &'static str {
         match self {
-            Self::Room => "Don’t speak or type. Mic Lift is measuring the room.",
+            Self::Room => "Stay quiet for 3 seconds",
             Self::Normal => {
                 "“Hi everyone, can you hear me okay? I’ll share my screen in a second.”"
             }
             Self::Quiet => "“Sorry, give me a moment, I’m looking for that file.”",
             Self::Loud => "“Yes, that’s exactly it, great job everyone!”",
-        }
-    }
-
-    pub fn note(self) -> &'static str {
-        match self {
-            Self::Room => "Only steady quiet counts. The step starts over if Mic Lift hears sound.",
-            Self::Normal => {
-                "Speak as you would in a call. Only speech inside the green zone counts."
-            }
-            Self::Quiet => {
-                "Softer than your normal voice, but still clearly speaking. Only speech inside the green zone counts."
-            }
-            Self::Loud => {
-                "Louder than your normal voice, without shouting into the mic. Only speech inside the green zone counts."
-            }
         }
     }
 }
@@ -89,8 +76,6 @@ pub enum Tone {
 
 #[derive(Clone, Debug)]
 pub struct Feedback {
-    pub level: f32,
-    pub zone: Option<(f32, f32)>,
     pub tone: Tone,
     pub message: &'static str,
     pub progress: f32,
@@ -100,8 +85,6 @@ pub struct Feedback {
 impl Feedback {
     pub fn idle() -> Self {
         Self {
-            level: -120.0,
-            zone: None,
             tone: Tone::Neutral,
             message: "",
             progress: 0.0,
@@ -112,7 +95,6 @@ impl Feedback {
 
 pub struct Take {
     samples: Vec<f32>,
-    waveform: Vec<f32>,
     level: f32,
 }
 
@@ -201,7 +183,7 @@ pub struct Guide {
     counted: f64,
     pause: f64,
     overtime: f64,
-    idle: f64,
+    heard: f64,
     alert: f64,
 }
 
@@ -218,7 +200,7 @@ impl Guide {
             counted: 0.0,
             pause: 0.0,
             overtime: 0.0,
-            idle: 0.0,
+            heard: 0.0,
             alert: 0.0,
         }
     }
@@ -235,12 +217,6 @@ impl Guide {
         self.takes[step as usize].as_ref().map(|take| take.level)
     }
 
-    pub fn waveform(&self, step: Step) -> &[f32] {
-        self.takes[step as usize]
-            .as_ref()
-            .map_or(&[], |t| &t.waveform)
-    }
-
     pub fn has_takes(&self) -> bool {
         self.takes.iter().any(Option::is_some)
     }
@@ -249,10 +225,6 @@ impl Guide {
         Step::ALL
             .into_iter()
             .find(|&step| self.takes[step as usize].is_none())
-    }
-
-    pub fn complete(&self) -> bool {
-        self.next().is_none()
     }
 
     pub fn levels(&self) -> Option<Levels> {
@@ -278,7 +250,7 @@ impl Guide {
         self.ticks.clear();
     }
 
-    pub fn zone(&self, step: Step) -> Option<(f32, f32)> {
+    fn zone(&self, step: Step) -> Option<(f32, f32)> {
         let room = self.level(Step::Room);
         let normal = self.level(Step::Normal);
         Some(match step {
@@ -312,8 +284,6 @@ impl Guide {
         self.alert = (self.alert - seconds).max(0.0);
         if (start as f64) < GRACE * self.rate {
             return Feedback {
-                level: self.envelope,
-                zone: self.zone(step),
                 tone: Tone::Neutral,
                 message: "Get ready…",
                 progress: 0.0,
@@ -352,7 +322,6 @@ impl Guide {
             .map_or(self.samples.len(), |t| t.start);
         let seconds = (self.samples.len() - begin) as f64 / self.rate;
         let done = seconds >= ROOM_SECONDS;
-        let zone = self.zone(Step::Room);
         if done {
             let level = median(self.ticks[self.window..].iter().map(|t| t.rms));
             self.finish(Step::Room, begin, level);
@@ -360,15 +329,13 @@ impl Guide {
         let (tone, message) = if done {
             (Tone::Good, "Got it")
         } else if self.alert > 0.0 {
-            (Tone::Warning, "Mic Lift hears sound. Stay silent.")
+            (Tone::Warning, "Noise detected · Restarting")
         } else if rms > NOISY {
-            (Tone::Warning, "Your room is noisy. Keep still anyway.")
+            (Tone::Warning, "Background noise detected")
         } else {
             (Tone::Neutral, "Measuring the room…")
         };
         Feedback {
-            level: self.envelope,
-            zone,
             tone,
             message,
             progress: (seconds / ROOM_SECONDS).min(1.0) as f32,
@@ -390,15 +357,17 @@ impl Guide {
         if counted {
             self.counted += seconds;
         }
-        self.idle = if envelope >= threshold {
-            0.0
+        // Speech outside the target range is still an attempt. Time the
+        // gap from the last voiced chunk, independent of the meter decay.
+        if voiced {
+            self.heard += seconds;
+            self.pause = 0.0;
         } else {
-            self.idle + seconds
-        };
+            self.pause += seconds;
+        }
         let enough = self.counted >= SPEECH_SECONDS;
         if enough {
             self.overtime += seconds;
-            self.pause = if voiced { 0.0 } else { self.pause + seconds };
         }
         self.ticks.push(Tick {
             start,
@@ -423,17 +392,13 @@ impl Guide {
         let (tone, message) = if done {
             (Tone::Good, "Got it")
         } else if self.alert > 0.0 {
-            (
-                Tone::Danger,
-                "Too loud for the microphone. Lower the transmitter gain.",
-            )
+            (Tone::Danger, "Clipping · Lower your microphone gain")
         } else if enough {
             (Tone::Good, "Got it. Finish your sentence.")
-        } else if self.idle > SILENT_WARNING {
-            (
-                Tone::Warning,
-                "Mic Lift doesn’t hear you. Check that the transmitter is on.",
-            )
+        } else if self.heard >= MIN_ATTEMPT && self.pause >= REPEAT_PAUSE {
+            (Tone::Warning, "Please read the sentence again")
+        } else if self.pause > SILENT_WARNING {
+            (Tone::Warning, "No voice detected · Check your microphone")
         } else if envelope < threshold {
             (Tone::Neutral, "Listening…")
         } else if envelope < lo {
@@ -451,16 +416,11 @@ impl Guide {
             };
             (Tone::Warning, softer)
         } else if step == Step::Normal && envelope < room + 20.0 {
-            (
-                Tone::Warning,
-                "That counts, but your voice is close to the room noise.",
-            )
+            (Tone::Warning, "Try moving closer to the microphone")
         } else {
             (Tone::Good, "Good. Keep going.")
         };
         Feedback {
-            level: envelope,
-            zone: Some(zone),
             tone,
             message,
             progress: (self.counted / SPEECH_SECONDS).min(1.0) as f32,
@@ -468,21 +428,19 @@ impl Guide {
         }
     }
 
+    // A fixed window keeps the live trace moving at a steady speed as the
+    // first few seconds arrive. Use the existing meter ticks, not raw samples.
+    pub fn recent_levels(&self) -> [f32; 60] {
+        let mut levels = [-120.; 60];
+        for (level, tick) in levels.iter_mut().rev().zip(self.ticks.iter().rev()) {
+            *level = tick.rms;
+        }
+        levels
+    }
+
     fn finish(&mut self, step: Step, begin: usize, level: f32) {
         let samples = self.samples.split_off(begin);
-        let len = if step == Step::Room {
-            (PAUSE_SECONDS * self.rate) as usize
-        } else {
-            samples.len()
-        };
-        self.takes[step as usize] = Some(Take {
-            waveform: windows(
-                &samples[..len.min(samples.len())],
-                (WINDOW_SECONDS * self.rate) as usize,
-            ),
-            samples,
-            level,
-        });
+        self.takes[step as usize] = Some(Take { samples, level });
         self.stop();
     }
 

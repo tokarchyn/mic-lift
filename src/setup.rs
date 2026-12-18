@@ -40,6 +40,7 @@ impl Compared {
 struct State {
     base: Settings,
     guide: Option<Guide>,
+    preview: Option<Step>,
     feedback: Feedback,
     recorder: Option<Recorder>,
     player: Option<Player>,
@@ -56,6 +57,7 @@ impl State {
         Self {
             base,
             guide: None,
+            preview: None,
             feedback: Feedback::idle(),
             recorder: None,
             player: None,
@@ -65,6 +67,85 @@ impl State {
             section: 0,
             details: true,
             message: String::new(),
+        }
+    }
+
+    fn active(&self) -> Option<Step> {
+        self.guide.as_ref().and_then(Guide::step)
+    }
+
+    fn next(&self) -> Option<Step> {
+        self.guide.as_ref().map_or(Some(Step::Room), Guide::next)
+    }
+
+    fn selected(&self) -> Option<Step> {
+        self.preview
+            .or_else(|| self.active())
+            .or_else(|| self.next())
+    }
+
+    fn recorded(&self, step: Step) -> bool {
+        self.guide.as_ref().is_some_and(|g| g.level(step).is_some())
+    }
+
+    fn retaking(&self) -> bool {
+        self.active().is_some_and(|step| self.recorded(step))
+    }
+
+    fn cancel_retake(&mut self) -> bool {
+        if !self.retaking() {
+            return false;
+        }
+        self.preview = self.active();
+        self.recorder = None;
+        self.guide.as_mut().unwrap().stop();
+        self.feedback = Feedback::idle();
+        self.message.clear();
+        true
+    }
+
+    fn select_take(&mut self, step: Step) {
+        if self.job.is_some() || self.selected() == Some(step) {
+            return;
+        }
+        // Browsing never starts the microphone. Keep the current partial take
+        // paused, or restore its previous recording if this was a retake.
+        self.recorder = None;
+        self.cancel_retake();
+        self.preview = Some(step);
+        self.message.clear();
+    }
+
+    fn begin(&mut self, step: Step, rate: f64) {
+        let guide = self.guide.get_or_insert_with(|| Guide::new(rate));
+        // All four recordings must use the same sample rate.
+        let step = if guide.rate() != rate {
+            *guide = Guide::new(rate);
+            Step::Room
+        } else {
+            step
+        };
+        if guide.step() != Some(step) {
+            guide.begin(step);
+            self.feedback = Feedback::idle();
+        }
+        self.preview = None;
+        self.message.clear();
+    }
+
+    fn feed(&mut self, chunk: &[f32]) {
+        let retake = self.retaking();
+        let Some(guide) = self.guide.as_mut() else {
+            return;
+        };
+        self.feedback = guide.feed(chunk);
+        if self.feedback.done {
+            self.feedback = Feedback::idle();
+            if !retake && let Some(step) = guide.next() {
+                guide.begin(step);
+            } else {
+                self.recorder = None;
+            }
         }
     }
 
@@ -166,16 +247,23 @@ impl Setup {
         self.ui.root.setHidden(true);
     }
 
-    pub fn pause(&self) {
-        let mut s = self.state.borrow_mut();
-        s.recorder = None;
-        s.stop_playback();
-        if let Some(guide) = s.guide.as_mut() {
-            guide.stop();
+    pub fn show_source(&self, name: &str) {
+        self.ui.show_source(name);
+    }
+
+    pub fn select_take(&self, index: usize) {
+        if let Some(&step) = Step::ALL.get(index) {
+            self.state.borrow_mut().select_take(step);
+            self.render();
         }
-        s.feedback = Feedback::idle();
-        drop(s);
-        self.render();
+    }
+
+    pub fn cancel_retake(&self) -> bool {
+        let cancelled = self.state.borrow_mut().cancel_retake();
+        if cancelled {
+            self.render();
+        }
+        cancelled
     }
 
     pub fn busy(&self) -> bool {
@@ -184,57 +272,49 @@ impl Setup {
     }
 
     pub fn record(&self, source: impl FnOnce() -> Result<(u32, f64), String>) {
-        let s = self.state.borrow();
-        let recording = s.recorder.is_some();
-        let next = s.guide.as_ref().map_or(Some(Step::Room), Guide::next);
+        let mut s = self.state.borrow_mut();
+        if s.recorder.take().is_some() {
+            // Release the device, keeping the partial recording for Resume.
+            drop(s);
+            self.render();
+            return;
+        }
+        let next = s.active().or_else(|| s.next());
         drop(s);
-        match (recording, next) {
-            (true, _) => self.pause(),
-            (false, Some(step)) => self.start(step, source),
-            (false, None) => self.compare(),
+        if let Some(step) = next {
+            self.start(step, source);
+        } else {
+            self.compare();
         }
     }
 
-    pub fn redo(&self, index: usize, source: impl FnOnce() -> Result<(u32, f64), String>) {
-        if let Some(&step) = Step::ALL.get(index) {
+    pub fn redo(&self, source: impl FnOnce() -> Result<(u32, f64), String>) {
+        let s = self.state.borrow();
+        let step = s.selected().filter(|&step| s.recorded(step));
+        drop(s);
+        if let Some(step) = step {
             self.start(step, source);
         }
     }
 
     fn start(&self, step: Step, source: impl FnOnce() -> Result<(u32, f64), String>) {
-        let mut guard = self.state.borrow_mut();
-        let s = &mut *guard;
-        if s.job.is_some() {
+        let mut s = self.state.borrow_mut();
+        if s.job.is_some() || s.recorder.is_some() || !s.rounds.is_empty() {
             return;
         }
-        s.stop_playback();
-        if s.recorder.is_none() {
-            let started = source().and_then(|(mic, rate)| {
-                Recorder::start(mic, rate)
-                    .map(|recorder| (recorder, rate))
-                    .map_err(|code| format!("Audio error {code}. Reconnect the source microphone."))
-            });
-            match started {
-                Ok((recorder, rate)) => {
-                    if s.guide.as_ref().is_none_or(|g| g.rate() != rate) {
-                        s.guide = Some(Guide::new(rate));
-                    }
-                    s.recorder = Some(recorder);
-                }
-                Err(message) => {
-                    s.message = message;
-                    drop(guard);
-                    self.render();
-                    return;
-                }
+        let started = source().and_then(|(mic, rate)| {
+            Recorder::start(mic, rate)
+                .map(|recorder| (recorder, rate))
+                .map_err(|code| format!("Audio error {code}. Reconnect the source microphone."))
+        });
+        match started {
+            Ok((recorder, rate)) => {
+                s.begin(step, rate);
+                s.recorder = Some(recorder);
             }
+            Err(message) => s.message = message,
         }
-        s.message.clear();
-        s.feedback = Feedback::idle();
-        if let Some(guide) = s.guide.as_mut() {
-            guide.begin(step);
-        }
-        drop(guard);
+        drop(s);
         self.render();
     }
 
@@ -272,22 +352,7 @@ impl Setup {
                         guide.stop();
                     }
                 }
-                Ok(chunk) if !chunk.is_empty() => {
-                    if let Some(guide) = s.guide.as_mut() {
-                        let feedback = guide.feed(&chunk);
-                        if feedback.done {
-                            match guide.next() {
-                                Some(step) => guide.begin(step),
-                                None => s.recorder = None,
-                            }
-                        }
-                        s.feedback = if feedback.done {
-                            Feedback::idle()
-                        } else {
-                            feedback
-                        };
-                    }
-                }
+                Ok(chunk) if !chunk.is_empty() => s.feed(&chunk),
                 Ok(_) => {}
             }
         }
@@ -419,5 +484,83 @@ impl Setup {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f64 = 48000.;
+
+    fn feed(s: &mut State, sample: f32, ticks: usize) {
+        for _ in 0..ticks {
+            s.feed(&[sample; 2880]);
+        }
+    }
+
+    #[test]
+    fn preview_and_resume_keep_the_current_take() {
+        let mut s = State::new(Settings::default());
+        s.select_take(Step::Loud);
+        assert_eq!(s.selected(), Some(Step::Loud));
+        assert_eq!(s.next(), Some(Step::Room));
+        assert!(s.guide.is_none());
+
+        s.begin(Step::Room, RATE);
+        feed(&mut s, 0.0005, 30);
+        let progress = s.feedback.progress;
+        assert!(progress > 0.);
+        s.select_take(Step::Quiet);
+        assert_eq!(s.active(), Some(Step::Room));
+        assert_eq!(s.selected(), Some(Step::Quiet));
+        s.begin(Step::Room, RATE);
+        assert_eq!(s.feedback.progress, progress);
+        feed(&mut s, 0.0005, 30);
+        assert_eq!(s.selected(), Some(Step::Normal));
+        assert!(s.recorded(Step::Room));
+    }
+
+    #[test]
+    fn cancelling_a_retake_keeps_the_original_and_completed_takes() {
+        let mut s = State::new(Settings::default());
+        s.begin(Step::Room, RATE);
+        feed(&mut s, 0.0005, 60);
+        for (step, sample) in [
+            (Step::Normal, 0.01),
+            (Step::Quiet, 0.003),
+            (Step::Loud, 0.04),
+        ] {
+            assert_eq!(s.active(), Some(step));
+            feed(&mut s, sample, 55);
+            feed(&mut s, 0.0005, 12);
+        }
+        assert_eq!(s.selected(), None);
+        let original = s.guide.as_ref().unwrap().test_clip().unwrap();
+        s.begin(Step::Normal, RATE);
+        feed(&mut s, 0.02, 25);
+        assert!(s.cancel_retake());
+        assert_eq!(s.selected(), Some(Step::Normal));
+        assert_eq!(
+            s.guide.as_ref().unwrap().test_clip().unwrap().samples,
+            original.samples
+        );
+        assert!(!s.cancel_retake());
+        s.begin(Step::Normal, RATE);
+        feed(&mut s, 0.02, 55);
+        feed(&mut s, 0.0005, 12);
+        assert_eq!(s.selected(), None);
+        assert!(s.guide.as_ref().unwrap().level(Step::Normal).unwrap() > -35.);
+    }
+
+    #[test]
+    fn changing_sample_rate_restarts_calibration() {
+        let mut s = State::new(Settings::default());
+        s.begin(Step::Room, RATE);
+        feed(&mut s, 0.0005, 60);
+        s.begin(Step::Normal, 44100.);
+        assert_eq!(s.active(), Some(Step::Room));
+        assert!(!s.recorded(Step::Room));
+        assert_eq!(s.feedback.progress, 0.);
     }
 }

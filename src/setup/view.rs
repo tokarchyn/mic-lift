@@ -1,6 +1,6 @@
 use super::{App, Compared, Guide, Phase, State, Step};
 use crate::{
-    panel::{FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary, title_row},
+    panel::{FOOTER_HEIGHT, FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary, title_row},
     tune::{MAX_CHOICES, Tone, Variant},
     waveform::Waveform,
 };
@@ -15,27 +15,11 @@ const BODY: f64 = WIDTH - 2. * MARGIN;
 const END: f64 = WIDTH - MARGIN;
 const GAP: f64 = 14.;
 const AFTER_CANCEL: f64 = MARGIN + 88.;
-const TRACK_X: f64 = MARGIN + 22.;
-const TRACK_WIDTH: f64 = WIDTH - 2. * TRACK_X;
-const LOWEST: f32 = -90.;
-const METER_ROW: f64 = 399.;
-const PROGRESS_ROW: f64 = 478.;
+mod recording;
+use recording::Recording;
 
 fn frame(x: f64, row: f64, width: f64, height: f64) -> NSRect {
     rect(x, HEIGHT - row - height * 0.5, width, height)
-}
-
-fn x_of(db: f32) -> f64 {
-    TRACK_X + f64::from(((db - LOWEST) / -LOWEST).clamp(0., 1.)) * TRACK_WIDTH
-}
-
-fn decibels(value: f32) -> String {
-    let rounded = value.round();
-    if rounded < 0. {
-        format!("−{}", -rounded)
-    } else {
-        format!("{}", rounded.abs())
-    }
 }
 
 fn symbol(name: &str) -> Option<Retained<NSImage>> {
@@ -44,15 +28,6 @@ fn symbol(name: &str) -> Option<Retained<NSImage>> {
 
 fn show(label: &NSTextField, text: &str) {
     label.setStringValue(&NSString::from_str(text));
-}
-
-fn tone_color(tone: Tone) -> Retained<NSColor> {
-    match tone {
-        Tone::Good => NSColor::systemGreenColor(),
-        Tone::Warning => NSColor::systemOrangeColor(),
-        Tone::Danger => NSColor::systemRedColor(),
-        Tone::Neutral => NSColor::colorWithWhite_alpha(0.85, 1.),
-    }
 }
 
 fn primary_style(button: &NSButton) {
@@ -149,272 +124,6 @@ impl Canvas {
     }
 }
 
-struct Tab {
-    fill: Surface,
-    button: Button,
-    value: Label,
-}
-struct Recording {
-    view: Retained<NSView>,
-    tabs: Vec<Tab>,
-    prompt: Label,
-    phrase: Label,
-    track: Surface,
-    scale: Vec<Label>,
-    timeline: Vec<(Retained<Waveform>, Label)>,
-    zone: Surface,
-    pin: Surface,
-    feedback: Label,
-    reading: Label,
-    progress: Surface,
-    note: Label,
-    record: Button,
-    status: Label,
-}
-
-impl Recording {
-    fn new(app: &App) -> Self {
-        let c = Canvas::new(app.mtm());
-        let width = (BODY - 3. * 10.) / 4.;
-        let tabs = Step::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, step)| {
-                let x = MARGIN + i as f64 * (width + 10.);
-                let fill = c.surface(frame(x, 213., width, 64.), &secondary(), 12.);
-                let label = c.label(step.name(), x, 203., width, 14., true);
-                label.setAlignment(NSTextAlignment::Center);
-                let value = c.label("—", x, 225., width, 12., false);
-                value.setAlignment(NSTextAlignment::Center);
-                let button = c.button(app, "", sel!(setupStep:));
-                button.setTag(i as isize);
-                button.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                    "Record {} take",
-                    step.name()
-                ))));
-                c.add(&button, x, 213., width, 64.);
-                Tab {
-                    fill,
-                    button,
-                    value,
-                }
-            })
-            .collect();
-        let prompt = c.centered("", 283., 14., true);
-        prompt.setTextColor(Some(&accent()));
-        let phrase = c.paragraph(68., 338., WIDTH - 136., 72., 19.);
-        phrase.setAlignment(NSTextAlignment::Center);
-        phrase.setTextColor(Some(&NSColor::labelColor()));
-        let track = c.surface(
-            frame(TRACK_X, METER_ROW, TRACK_WIDTH, 9.),
-            &NSColor::colorWithWhite_alpha(1., 0.12),
-            4.,
-        );
-        let zone = c.surface(
-            NSRect::ZERO,
-            &NSColor::systemGreenColor().colorWithAlphaComponent(0.52),
-            4.,
-        );
-        let pin = c.surface(NSRect::ZERO, &NSColor::whiteColor(), 2.);
-        let mut scale = Vec::new();
-        for db in [-90., -60., -30., 0.] {
-            let l = c.label(&decibels(db), x_of(db) - 19., 422., 38., 11., false);
-            l.setAlignment(NSTextAlignment::Center);
-            l.setTextColor(Some(&secondary()));
-            scale.push(l);
-        }
-        let timeline = ["Normal", "Pause", "Quiet", "Loud"]
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let w = TRACK_WIDTH / 4.;
-                let x = TRACK_X + i as f64 * w;
-                let wave = Waveform::new(c.mtm, frame(x + 4., 392., w - 8., 47.), usize::MAX);
-                c.view.addSubview(&wave);
-                let label = c.label(name, x, 428., w, 11., false);
-                label.setAlignment(NSTextAlignment::Center);
-                label.setTextColor(Some(&secondary()));
-                (wave, label)
-            })
-            .collect();
-        let feedback = c.label("", TRACK_X, 453., TRACK_WIDTH - 105., 13., true);
-        let reading = c.label("", END - 122., 453., 100., 12., false);
-        reading.setAlignment(NSTextAlignment::Right);
-        reading.setTextColor(Some(&secondary()));
-        c.surface(
-            frame(TRACK_X, PROGRESS_ROW, TRACK_WIDTH, 4.),
-            &NSColor::colorWithWhite_alpha(1., 0.12),
-            2.,
-        );
-        let progress = c.surface(NSRect::ZERO, &accent(), 2.);
-        let note = c.paragraph(MARGIN, 522., BODY, 53., 12.);
-        note.setAlignment(NSTextAlignment::Center);
-        let status = c.paragraph(
-            AFTER_CANCEL,
-            FOOTER_ROW,
-            END - AFTER_CANCEL - 184.,
-            42.,
-            12.,
-        );
-        let (record, _) = c.primary(app, sel!(setupRecord:), 172.);
-        Self {
-            view: c.view,
-            tabs,
-            prompt,
-            phrase,
-            zone,
-            track,
-            scale,
-            timeline,
-            pin,
-            feedback,
-            reading,
-            progress,
-            note,
-            record,
-            status,
-        }
-    }
-
-    fn render(&self, s: &State) {
-        let guide = s.guide.as_ref();
-        let step = guide.and_then(Guide::step);
-        let next = guide.map_or(Some(Step::Room), Guide::next);
-        let levels = guide.and_then(Guide::levels);
-        let done = step.is_none() && levels.is_some();
-        let pending = s.job.is_some();
-        for (tab, &part) in self.tabs.iter().zip(&Step::ALL) {
-            let level = guide.and_then(|g| g.level(part));
-            let active = step.or(next) == Some(part);
-            tab.button
-                .setEnabled(!pending && (active || level.is_some() || next == Some(part)));
-            tab.fill.setBorderColor(&accent());
-            tab.fill.setBorderWidth(if active { 1.25 } else { 0. });
-            let fill = if active {
-                accent().colorWithAlphaComponent(0.12)
-            } else {
-                NSColor::colorWithWhite_alpha(1., 0.055)
-            };
-            tab.fill.setFillColor(&fill);
-            let color = if active { accent() } else { secondary() };
-            tab.value.setTextColor(Some(&color));
-            let value = if step == Some(part) {
-                "Recording".into()
-            } else if let Some(db) = level {
-                format!("✓  {} dBFS", decibels(db))
-            } else if part == Step::Room {
-                "3 seconds".into()
-            } else {
-                "2.5 seconds+".into()
-            };
-            show(&tab.value, &value);
-        }
-        let active = step.or(next).unwrap_or(Step::Room);
-        let feedback = &s.feedback;
-        let zone = feedback
-            .zone
-            .or_else(|| guide.and_then(|g| g.zone(active)))
-            .unwrap_or((-90., crate::tune::NOISY));
-        self.zone.setFrame(frame(
-            x_of(zone.0),
-            METER_ROW,
-            (x_of(zone.1) - x_of(zone.0)).max(1.),
-            9.,
-        ));
-        self.track.setHidden(done);
-        for l in &self.scale {
-            l.setHidden(done)
-        }
-        for ((wave, label), part) in
-            self.timeline
-                .iter()
-                .zip([Step::Normal, Step::Room, Step::Quiet, Step::Loud])
-        {
-            wave.setHidden(!done);
-            label.setHidden(!done);
-            if done && let Some(g) = guide {
-                wave.show(g.waveform(part), &[], part != Step::Room)
-            }
-        }
-        self.reading.setHidden(done);
-        self.zone.setHidden(done);
-        self.pin.setHidden(step.is_none());
-        self.pin
-            .setFrame(frame(x_of(feedback.level) - 2., METER_ROW, 4., 23.));
-        self.pin.setFillColor(&tone_color(feedback.tone));
-        self.progress.setFrame(frame(
-            TRACK_X,
-            PROGRESS_ROW,
-            TRACK_WIDTH
-                * if done {
-                    1.
-                } else {
-                    f64::from(feedback.progress)
-                },
-            4.,
-        ));
-        let (instruction, phrase, note) = if done {
-            (
-                "All four takes complete",
-                "Every sample uses the same clip.",
-                levels.unwrap().advice(),
-            )
-        } else {
-            (
-                active.instruction(),
-                active.phrase(),
-                active.note().to_owned(),
-            )
-        };
-        show(&self.prompt, instruction);
-        show(&self.phrase, phrase);
-        center_text(&self.phrase, 333.);
-        show(&self.note, &note);
-        center_text(&self.note, 519.);
-        self.feedback.setHidden(done);
-        let message = if step.is_some() {
-            feedback.message
-        } else {
-            "The green band shows the target level."
-        };
-        show(&self.feedback, message);
-        self.feedback.setTextColor(Some(&tone_color(feedback.tone)));
-        if step.is_some() {
-            show(&self.reading, &format!("{} dBFS", decibels(feedback.level)))
-        } else {
-            show(&self.reading, "dBFS")
-        }
-        let (name, image) = if pending {
-            ("Processing…", "waveform")
-        } else if step.is_some() {
-            ("Pause", "pause.fill")
-        } else if done {
-            ("Compare", "arrow.right")
-        } else if guide.is_some_and(Guide::has_takes) {
-            ("Continue", "record.circle")
-        } else {
-            ("Start recording", "record.circle")
-        };
-        self.record.setImagePosition(if done {
-            NSCellImagePosition::ImageRight
-        } else {
-            NSCellImagePosition::ImageLeft
-        });
-        self.record.setEnabled(!pending);
-        self.record.setTitle(&NSString::from_str(name));
-        self.record.setImage(symbol(image).as_deref());
-        show(
-            &self.status,
-            if s.message.is_empty() {
-                "Takes stay in memory until you leave setup."
-            } else {
-                &s.message
-            },
-        );
-        center_text(&self.status, FOOTER_ROW);
-    }
-}
-
 fn center_text(label: &NSTextField, row: f64) {
     let old = label.frame();
     let height = label.fittingSize().height;
@@ -436,7 +145,7 @@ impl Tile {
     fn new(c: &Canvas, app: &App, i: usize) -> Self {
         let fill = c.surface(NSRect::ZERO, &secondary(), 15.);
         let name = c.label("", 0., 0., 170., 14., true);
-        let values = ["Boost", "Floor", "Target"]
+        let values = ["Boost", "Threshold", "Target"]
             .map(|text| {
                 let key = c.label(text, 0., 0., 60., 11., false);
                 let value = c.label("", 0., 0., 60., 12., false);
@@ -625,7 +334,7 @@ fn describe(card: &Variant) -> String {
     match card.settings {
         None => "Unprocessed recording".into(),
         Some(p) => format!(
-            "Max boost +{} dB · Quiet floor {} dBFS · Voice target {} dBFS · Peak reduction {:.1} dB",
+            "Max boost +{} dB · Boost threshold {} dBFS · Target loudness {} dBFS · Peak reduction {:.1} dB",
             p.boost(),
             p.floor,
             p.goal,
@@ -771,6 +480,8 @@ impl Comparison {
 pub(super) struct View {
     pub(super) root: Retained<NSView>,
     steps: Vec<Label>,
+    cancel: Button,
+    separator: Surface,
     title: Label,
     guide: Label,
     recording: Recording,
@@ -780,6 +491,17 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(app: &App, root: &NSView) -> Self {
         let page = Canvas::new(app.mtm());
+        // Only the tuning flow has a footer.
+        page.surface(
+            rect(0., 0., WIDTH, FOOTER_HEIGHT),
+            &NSColor::colorWithSRGBRed_green_blue_alpha(41. / 255., 41. / 255., 44. / 255., 1.),
+            0.,
+        );
+        page.surface(
+            rect(0., FOOTER_HEIGHT, WIDTH, 1.),
+            &NSColor::colorWithWhite_alpha(1., 0.10),
+            0.,
+        );
         let recording = Recording::new(app);
         let comparison = Comparison::new(app, title_row(root));
         page.view.addSubview(&recording.view);
@@ -787,7 +509,7 @@ impl View {
         let cancel = page.button(app, "Cancel", sel!(setupCancel:));
         cancel.setKeyEquivalent(ns_string!("\u{1b}"));
         page.add(&cancel, MARGIN - 8., FOOTER_ROW, 60., 30.);
-        page.surface(
+        let separator = page.surface(
             frame(AFTER_CANCEL - 20., FOOTER_ROW, 1., 18.),
             &NSColor::colorWithWhite_alpha(1., 0.16),
             0.,
@@ -816,6 +538,8 @@ impl View {
         root.addSubview(&page.view);
         Self {
             root: page.view,
+            cancel,
+            separator,
             steps,
             title,
             guide,
@@ -823,6 +547,10 @@ impl View {
             comparison,
         }
     }
+    pub(super) fn show_source(&self, name: &str) {
+        self.recording.show_source(name);
+    }
+
     pub(super) fn playhead(&self, s: &State) {
         if let (Some(i), Some(player)) = (s.playing, &s.player)
             && s.rounds.last().is_some_and(|c| i < c.round.cards.len())
@@ -838,6 +566,19 @@ impl View {
         let current = s.rounds.last();
         self.recording.view.setHidden(current.is_some());
         self.comparison.view.setHidden(current.is_none());
+        let retake = current.is_none() && s.retaking();
+        self.cancel.setTitle(if retake {
+            ns_string!("Cancel retake")
+        } else {
+            ns_string!("Cancel")
+        });
+        let extra = if retake { 38. } else { 0. };
+        self.cancel
+            .setFrame(frame(MARGIN - 8., FOOTER_ROW, 60. + extra, 30.));
+        self.separator
+            .setFrame(frame(AFTER_CANCEL - 20. + extra, FOOTER_ROW, 1., 18.));
+        self.title.setHidden(current.is_none());
+        self.guide.setHidden(current.is_none());
         let (active, title, guide) = if let Some(c) = current {
             self.comparison.render(s, c);
             self.playhead(s);
@@ -870,31 +611,7 @@ impl View {
             }
         } else {
             self.recording.render(s);
-            if s.job.is_some() {
-                (
-                    0,
-                    "Preparing your samples",
-                    "Checking speech, background noise and peak limiting…",
-                )
-            } else if s.recorder.is_some() {
-                (
-                    0,
-                    "Recording your voice",
-                    "Stay in the green band. Each take advances automatically.",
-                )
-            } else if s.guide.as_ref().is_some_and(Guide::complete) {
-                (
-                    0,
-                    "Your test clip is ready",
-                    "Select a take to redo it, or compare the same recording with different settings.",
-                )
-            } else {
-                (
-                    0,
-                    "Record four short takes",
-                    "Use your usual microphone and position. This takes about a minute.",
-                )
-            }
+            (0, "", "")
         };
         show(&self.title, title);
         show(&self.guide, guide);
