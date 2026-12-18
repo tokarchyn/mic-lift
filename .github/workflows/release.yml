@@ -21,14 +21,33 @@ jobs:
       release: ${{ steps.changelog.outputs.release }}
       notes: ${{ steps.changelog.outputs.notes }}
     steps:
-      - uses: actions/checkout@v7
+      - name: Check the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::The Release workflow runs only on main, not $GITHUB_REF."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check CHANGELOG.toml against the released versions
         id: changelog
         run: python3 .github/changelog.py plan
 
+  package:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.plan.outputs.release == 'true')
+    runs-on: macos-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
       - name: Check the secrets
-        if: github.event_name == 'workflow_dispatch' || steps.changelog.outputs.release == 'true'
         env:
           DEVELOPER_ID_APPLICATION_P12: ${{ secrets.DEVELOPER_ID_APPLICATION_P12 }}
           DEVELOPER_ID_INSTALLER_P12: ${{ secrets.DEVELOPER_ID_INSTALLER_P12 }}
@@ -40,29 +59,24 @@ jobs:
           missing=0
           for name in DEVELOPER_ID_APPLICATION_P12 DEVELOPER_ID_INSTALLER_P12 P12_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
             if [ -z "$(printenv "$name")" ]; then
-              echo "::error::Add the $name secret in Settings → Secrets and variables → Actions."
+              echo "::error::Add the $name secret to the release environment in Settings → Environments → release."
               missing=1
             fi
           done
           exit "$missing"
 
-  package:
-    needs: plan
-    if: github.event_name == 'workflow_dispatch' || needs.plan.outputs.release == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Update Rust
         run: rustup update stable --no-self-update
 
       - name: Test
         run: ./test.sh
+
+      - name: Build before the certificates are imported
+        run: cargo build --release --locked
 
       - name: Import the signing certificates
         env:
@@ -101,7 +115,7 @@ jobs:
 
       - name: Keep the installer
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Mic-Lift-${{ env.VERSION }}
           path: build/Mic-Lift-${{ env.VERSION }}.pkg
@@ -115,4 +129,5 @@ jobs:
         run: |
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" "build/Mic-Lift-$VERSION.pkg" \
-            --target "$GITHUB_SHA" --title "Mic Lift $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Mic Lift $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

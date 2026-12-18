@@ -11,9 +11,11 @@ A release is a new entry at the top of `CHANGELOG.toml`, pushed to `main`:
 2. Every push to `main` runs the **Release** workflow (`.github/workflows/release.yml`). Its first job runs `python3 .github/changelog.py plan` on Linux. When the top version has no `v<version>` tag yet, it releases.
 3. A second job on a GitHub macOS runner tests, builds `Mic-Lift-<version>.pkg`, signs the app, the Mic Lift Enhanced driver and the installer with Developer ID, and has Apple notarize the installer. Only then does it create the tag `v<version>` at the pushed commit and a release with the installer and notes from the entry. It takes about 10 minutes.
 
-The workflow needs six repository secrets, listed in `README.md` under **Versions and releases**. If `gh secret list` doesn't show all of them, tell the user before publishing.
+The workflow needs six secrets in the `release` environment, listed in `README.md` under **Versions and releases**. If `gh secret list --env release` doesn't show all of them, tell the user before publishing.
 
 Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets the installer must be able to get the source. If `gh repo view --json visibility` says the repository is private, tell the user before publishing.
+
+The workflow runs only on `main`, and only jobs on `main` get the `release` environment's secrets. Never add a trigger for pull requests, `pull_request_target` or other branches to a workflow that uses those secrets.
 
 ## Steps
 
@@ -52,7 +54,7 @@ Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets t
 
 ## If it fails
 
-- **The plan job fails:** nothing is built. Its log names the problem in `CHANGELOG.toml` or the missing secret. Fix it, then push again or rerun with `gh run rerun <run>`.
-- **The package job fails:** nothing is published, because the tag and release come last. Read why with `gh run view <run> --log-failed`. If the fix needs no new commit, such as a secret, rerun with `gh run rerun <run> --failed`. If it needs a code change, tell the user: once the fix is pushed, that push releases the same version from the new commit.
+- **The plan job fails:** nothing is built. Its log names the problem in `CHANGELOG.toml`. Fix it, then push again.
+- **The package job fails:** nothing is published, because the tag and release come last. Read why with `gh run view <run> --log-failed`. Its first step names any missing secret. If the fix needs no new commit, such as a secret, rerun with `gh run rerun <run> --failed`. If it needs a code change, tell the user: once the fix is pushed, that push releases the same version from the new commit.
 - **Until the release exists,** any push to `main` releases the top version. Tell the user before pushing anything else.
 - **Published tags and releases:** never delete, move or edit them unless the user asks.

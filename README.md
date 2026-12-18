@@ -86,16 +86,27 @@ Either list can be left out, but not both. The **Release** workflow in
 - When the tag exists, it only checks `CHANGELOG.toml` on a Linux runner.
 - A top version lower than the latest release fails the run.
 
-**Run workflow** on the repository’s Actions tab builds, signs and
-notarizes the installer from the branch you choose and keeps it as a
-download on the run. It never releases.
+**Run workflow** on the repository’s Actions tab, from `main`, builds,
+signs and notarizes the installer and keeps it as a download on the run.
+It never releases.
 
 `python3 .github/changelog.py plan` says whether a push to `main` would
 release, and `python3 .github/changelog.py notes` prints the release notes
 of the top entry. Both need Python 3.11 or later.
 
-In a private repository each build uses about 10 minutes of macOS runner
-time, which counts 10× toward the GitHub plan’s free minutes.
+### Who can change main and use the secrets
+
+- Anyone can fork the repository and open a pull request. Only the
+  repository admin can push to `main` directly. Everyone else goes through
+  a pull request, and nobody can force-push or delete `main`.
+- Only the admin can move or delete `v*` release tags.
+- The signing secrets live in the `release` environment, and GitHub gives
+  them only to jobs running on `main`. The Release workflow runs only on
+  `main`, never for pull requests, so code in a pull request can’t reach
+  the secrets. Forks never get them either.
+- Workflows from outside contributors’ pull requests wait for the admin’s
+  approval before they run, and workflows may use only actions made by
+  GitHub, pinned to a commit.
 
 One-time setup, with a paid Apple Developer Program membership:
 
@@ -107,16 +118,16 @@ One-time setup, with a paid Apple Developer Program membership:
    same password.
 3. Create an app-specific password at appleid.apple.com → Sign-In and
    Security → App-Specific Passwords.
-4. Add the repository secrets. A `gh secret set` without piped input asks
-   for the value:
+4. Add the secrets to the `release` environment. A `gh secret set`
+   without piped input asks for the value:
 
    ```sh
-   base64 -i DeveloperIDApplication.p12 | gh secret set DEVELOPER_ID_APPLICATION_P12
-   base64 -i DeveloperIDInstaller.p12 | gh secret set DEVELOPER_ID_INSTALLER_P12
-   gh secret set P12_PASSWORD
-   gh secret set APPLE_ID
-   gh secret set APPLE_TEAM_ID
-   gh secret set APPLE_APP_PASSWORD
+   base64 -i DeveloperIDApplication.p12 | gh secret set DEVELOPER_ID_APPLICATION_P12 --env release
+   base64 -i DeveloperIDInstaller.p12 | gh secret set DEVELOPER_ID_INSTALLER_P12 --env release
+   gh secret set P12_PASSWORD --env release
+   gh secret set APPLE_ID --env release
+   gh secret set APPLE_TEAM_ID --env release
+   gh secret set APPLE_APP_PASSWORD --env release
    ```
 
    `APPLE_ID` is your Apple Account email, `APPLE_TEAM_ID` is the Team ID
