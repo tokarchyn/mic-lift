@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 
 ./build.sh
-build="build/$(plutil -extract CFBundleShortVersionString raw Info.plist)/Mic Lift.app"
+build="build/Mic Lift.app"
 target="/Applications/Mic Lift.app"
 
 running() {

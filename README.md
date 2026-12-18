@@ -1,4 +1,4 @@
-# Mic Lift 1.4
+# Mic Lift
 
 Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
 and sends the same mono signal to both channels of **Mic Lift Enhanced**, a
@@ -19,11 +19,15 @@ these commands from the repository root.
 ./test.sh
 ```
 
-The build signs `build/1.4/Mic Lift.app` with your first Apple Development
-certificate, so microphone access survives rebuilds. Set
-`MIC_LIFT_SIGNING_IDENTITY` to use another identity, or `-` for an ad hoc
-signature. Without a certificate the build signs ad hoc, and macOS may
-ask for microphone access again after each build.
+The build signs `build/Mic Lift.app` and its driver with your
+Developer ID Application certificate when the keychain has one, and
+otherwise with your first Apple Development certificate. `./build.sh dev`
+always uses Apple Development. Either way microphone access survives
+rebuilds, though switching certificates makes macOS ask once more. Every
+build turns on the hardened runtime with the microphone entitlement in
+`entitlements.plist`. Set `MIC_LIFT_SIGNING_IDENTITY` to use another
+identity, or `-` for an ad hoc signature. Without a certificate the build
+signs ad hoc, and macOS may ask for microphone access again after each build.
 The tests generate samples in memory to check gain, peak limiting, clock
 drift, stereo buffer layouts at 48 and 44.1 kHz, and sources at other
 sample rates. They need no audio
@@ -33,7 +37,7 @@ The build also compiles the Mic Lift Enhanced driver from `driver/` into
 the app’s `Contents/PlugIns`.
 
 To check connected devices and formats without starting audio, run
-`"build/1.4/Mic Lift.app/Contents/MacOS/MicLift" --check`.
+`"build/Mic Lift.app/Contents/MacOS/MicLift" --check`.
 
 ## Install and develop
 
@@ -43,9 +47,11 @@ When the Mic Lift Enhanced driver is missing or changed, the script also
 asks for your password in a macOS dialog, installs the driver and restarts
 Core Audio. That briefly cuts all audio on the Mac.
 
-`./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/1.4/`,
-which `./release.sh` publishes. The installer adds the app and the driver,
-restarts Core Audio and opens Mic Lift.
+`./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/`.
+The installer adds the app and the driver, restarts Core Audio and opens
+Mic Lift. With a Developer ID Installer certificate in the keychain, the
+script also signs the installer, has Apple notarize it and staples the
+result. Otherwise the installer is unsigned.
 
 `./dev.sh` builds **Mic Lift Dev** into `build/dev` to try changes without
 touching the installed copy. It has its own bundle identifier, settings,
@@ -54,6 +60,73 @@ bar icon. The script quits the installed copy, runs Mic Lift Dev and shows
 its output, then reopens the installed copy when you quit Mic Lift Dev or
 press Ctrl-C. Mic Lift Dev uses the installed Mic Lift Enhanced driver.
 Two running copies would both send audio to it, so only one runs at a time.
+
+## Versions and releases
+
+`CHANGELOG.toml` lists every version, newest first. The build takes the
+app’s version from the top entry. To release, add an entry above the
+others and push it to `main`:
+
+```toml
+[[release]]
+version = "1.6"
+new = ["A change people will notice."]
+fixes = ["A problem that no longer happens."]
+```
+
+Either list can be left out, but not both. The **Release** workflow in
+`.github/workflows/release.yml` runs on every push to `main`:
+
+- When the top version has no `v<version>` tag yet, it builds on a GitHub
+  macOS runner, signs the app, driver and installer with Developer ID and
+  has Apple notarize the installer. Then it creates the tag and a GitHub
+  release with the installer and the entry’s notes. If any step fails,
+  nothing is published, and the next push to `main` or **Re-run jobs**
+  on the failed run tries again.
+- When the tag exists, it only checks `CHANGELOG.toml` on a Linux runner.
+- A top version lower than the latest release fails the run.
+
+**Run workflow** on the repository’s Actions tab builds, signs and
+notarizes the installer from the branch you choose and keeps it as a
+download on the run. It never releases.
+
+`python3 .github/changelog.py plan` says whether a push to `main` would
+release, and `python3 .github/changelog.py notes` prints the release notes
+of the top entry. Both need Python 3.11 or later.
+
+In a private repository each build uses about 10 minutes of macOS runner
+time, which counts 10× toward the GitHub plan’s free minutes.
+
+One-time setup, with a paid Apple Developer Program membership:
+
+1. In Xcode → Settings → Accounts, select your team, click
+   **Manage Certificates…** and add a **Developer ID Application** and a
+   **Developer ID Installer** certificate.
+2. Right-click each one, choose **Export Certificate…**, and save them as
+   `DeveloperIDApplication.p12` and `DeveloperIDInstaller.p12` with the
+   same password.
+3. Create an app-specific password at appleid.apple.com → Sign-In and
+   Security → App-Specific Passwords.
+4. Add the repository secrets. A `gh secret set` without piped input asks
+   for the value:
+
+   ```sh
+   base64 -i DeveloperIDApplication.p12 | gh secret set DEVELOPER_ID_APPLICATION_P12
+   base64 -i DeveloperIDInstaller.p12 | gh secret set DEVELOPER_ID_INSTALLER_P12
+   gh secret set P12_PASSWORD
+   gh secret set APPLE_ID
+   gh secret set APPLE_TEAM_ID
+   gh secret set APPLE_APP_PASSWORD
+   ```
+
+   `APPLE_ID` is your Apple Account email, `APPLE_TEAM_ID` is the Team ID
+   from developer.apple.com/account → Membership details, and
+   `APPLE_APP_PASSWORD` is the app-specific password. Then delete the
+   `.p12` files or keep them somewhere safe.
+5. To sign and notarize with `./package.sh` on this Mac too, keep the
+   certificates in your keychain and store the same credentials as the
+   `mic-lift` profile. It asks for the app-specific password:
+   `xcrun notarytool store-credentials mic-lift --apple-id <email> --team-id <Team ID>`.
 
 ## Use with Wireless GO (Gen 3)
 
