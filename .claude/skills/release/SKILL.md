@@ -11,7 +11,7 @@ A release is a new entry at the top of `CHANGELOG.toml`, pushed to `main`:
 2. Every push to `main` runs the **Release** workflow (`.github/workflows/release.yml`). Its first job runs `python3 .github/changelog.py plan` on Linux. When the top version has no `v<version>` tag yet, it releases.
 3. A second job on a GitHub macOS runner tests, builds `Mic-Lift-<version>.pkg`, signs the app, the Mic Lift Enhanced driver and the installer with Developer ID, and has Apple notarize the installer. Only then does it create the tag `v<version>` at the pushed commit and a release with the installer and notes from the entry. It takes about 10 minutes.
 
-The workflow needs six secrets in the `release` environment, listed in `README.md` under **Versions and releases**. If `gh secret list --env release` doesn't show all of them, tell the user before publishing.
+The workflow needs six secrets in the `release` environment, listed in `docs/releasing.md` under **One-time setup**. If `gh secret list --env release` doesn't show all of them, tell the user before publishing.
 
 Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets the installer must be able to get the source. If `gh repo view --json visibility` says the repository is private, tell the user before publishing.
 

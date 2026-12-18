@@ -1,158 +1,22 @@
 # Mic Lift
 
-Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
-and sends the same mono signal to both channels of **Mic Lift Enhanced**, a
+Mic Lift boosts a microphone you choose and sends the same mono signal to both channels of **Mic Lift Enhanced**, a
 virtual microphone that Mic Lift installs. Audio stays on the Mac.
 Guided tuning keeps temporary takes in memory. While enhancement is on,
 Mic Lift Enhanced is the Mac’s microphone. Mic Lift can also mute and unmute every microphone
 on the Mac from the menu bar or a shortcut.
 
-## Build and test
+## Install
 
-Mic Lift is a Rust menu bar app for macOS 14 or later. It uses AppKit,
-Core Audio and AVFoundation through Rust bindings. Install a current stable
-Rust toolchain with Cargo and the Xcode Command Line Tools, then run
-these commands from the repository root.
-
-```sh
-./build.sh
-./test.sh
-```
-
-The build signs `build/Mic Lift.app` and its driver with your
-Developer ID Application certificate when the keychain has one, and
-otherwise with your first Apple Development certificate. `./build.sh dev`
-always uses Apple Development. Either way microphone access survives
-rebuilds, though switching certificates makes macOS ask once more. Every
-build turns on the hardened runtime with the microphone entitlement in
-`entitlements.plist`. Set `MIC_LIFT_SIGNING_IDENTITY` to use another
-identity, or `-` for an ad hoc signature. Without a certificate the build
-signs ad hoc, and macOS may ask for microphone access again after each build.
-The tests generate samples in memory to check gain, peak limiting, clock
-drift, stereo buffer layouts at 48 and 44.1 kHz, and sources at other
-sample rates. They need no audio
-devices or microphone access.
-
-The build also compiles the Mic Lift Enhanced driver from `driver/` into
-the app’s `Contents/PlugIns`.
-
-To check connected devices and formats without starting audio, run
-`"build/Mic Lift.app/Contents/MacOS/MicLift" --check`.
-
-## Install and develop
-
-`./install.sh` builds Mic Lift, quits any running copy, installs it as
-`/Applications/Mic Lift.app` and opens it. Use this copy day to day.
-When the Mic Lift Enhanced driver is missing or changed, the script also
-asks for your password in a macOS dialog, installs the driver and restarts
-Core Audio. That briefly cuts all audio on the Mac.
-
-`./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/`.
-The installer adds the app and the driver, restarts Core Audio and opens
-Mic Lift. With a Developer ID Installer certificate in the keychain, the
-script also signs the installer, has Apple notarize it and staples the
-result. Otherwise the installer is unsigned.
-
-`./dev.sh` builds **Mic Lift Dev** into `build/dev` to try changes without
-touching the installed copy. It has its own bundle identifier, settings,
-login item and microphone permission, and shows **Dev** next to its menu
-bar icon. The script quits the installed copy, runs Mic Lift Dev and shows
-its output, then reopens the installed copy when you quit Mic Lift Dev or
-press Ctrl-C. Mic Lift Dev uses the installed Mic Lift Enhanced driver.
-Two running copies would both send audio to it, so only one runs at a time.
-
-## Versions and releases
-
-`CHANGELOG.toml` lists every version, newest first. The build takes the
-app’s version from the top entry. To release, add an entry above the
-others and push it to `main`:
-
-```toml
-[[release]]
-version = "1.6"
-new = ["A change people will notice."]
-fixes = ["A problem that no longer happens."]
-```
-
-Either list can be left out, but not both. The **Release** workflow in
-`.github/workflows/release.yml` runs on every push to `main`:
-
-- When the top version has no `v<version>` tag yet, it builds on a GitHub
-  macOS runner, signs the app, driver and installer with Developer ID and
-  has Apple notarize the installer. Then it creates the tag and a GitHub
-  release with the installer and the entry’s notes. If any step fails,
-  nothing is published, and the next push to `main` or **Re-run jobs**
-  on the failed run tries again.
-- When the tag exists, it only checks `CHANGELOG.toml` on a Linux runner.
-- A top version lower than the latest release fails the run.
-
-**Run workflow** on the repository’s Actions tab, from `main`, builds,
-signs and notarizes the installer and keeps it as a download on the run.
-It never releases.
-
-`python3 .github/changelog.py plan` says whether a push to `main` would
-release, and `python3 .github/changelog.py notes` prints the release notes
-of the top entry. Both need Python 3.11 or later.
-
-### Who can change main and use the secrets
-
-- Anyone can fork the repository and open a pull request. Only the
-  repository admin can push to `main` directly. Everyone else goes through
-  a pull request, and nobody can force-push or delete `main`.
-- Only the admin can move or delete `v*` release tags.
-- The signing secrets live in the `release` environment, and GitHub gives
-  them only to jobs running on `main`. The Release workflow runs only on
-  `main`, never for pull requests, so code in a pull request can’t reach
-  the secrets. Forks never get them either.
-- Workflows from outside contributors’ pull requests wait for the admin’s
-  approval before they run, and workflows may use only actions made by
-  GitHub, pinned to a commit.
-
-One-time setup, with a paid Apple Developer Program membership:
-
-1. In Xcode → Settings → Accounts, select your team, click
-   **Manage Certificates…** and add a **Developer ID Application** and a
-   **Developer ID Installer** certificate.
-2. Right-click each one, choose **Export Certificate…**, and save them as
-   `DeveloperIDApplication.p12` and `DeveloperIDInstaller.p12` with the
-   same password.
-3. Create an app-specific password at appleid.apple.com → Sign-In and
-   Security → App-Specific Passwords.
-4. Add the secrets to the `release` environment. A `gh secret set`
-   without piped input asks for the value:
-
-   ```sh
-   base64 -i DeveloperIDApplication.p12 | gh secret set DEVELOPER_ID_APPLICATION_P12 --env release
-   base64 -i DeveloperIDInstaller.p12 | gh secret set DEVELOPER_ID_INSTALLER_P12 --env release
-   gh secret set P12_PASSWORD --env release
-   gh secret set APPLE_ID --env release
-   gh secret set APPLE_TEAM_ID --env release
-   gh secret set APPLE_APP_PASSWORD --env release
-   ```
-
-   `APPLE_ID` is your Apple Account email, `APPLE_TEAM_ID` is the Team ID
-   from developer.apple.com/account → Membership details, and
-   `APPLE_APP_PASSWORD` is the app-specific password. Then delete the
-   `.p12` files or keep them somewhere safe.
-5. To sign and notarize with `./package.sh` on this Mac too, keep the
-   certificates in your keychain and store the same credentials as the
-   `mic-lift` profile. It asks for the app-specific password:
-   `xcrun notarytool store-credentials mic-lift --apple-id <email> --team-id <Team ID>`.
-
-## Use with Wireless GO (Gen 3)
-
-1. Connect the RX over USB and power on the receiver and transmitter.
-   For one microphone, use Merged mode.
-2. Open `Mic-Lift-<version>.pkg`, or run `./install.sh`. Enter your
-   password when macOS asks. Mic Lift and Mic Lift Enhanced are installed
-   and Mic Lift opens. Click **Start** and allow microphone access.
-   Mic Lift makes **Mic Lift Enhanced** the Mac microphone, so every app
-   that follows the Mac’s default microphone hears the boosted voice.
-   In apps where you chose a specific microphone, select **Mic Lift Enhanced**.
-3. Leave **Smart** on and start with **Max boost** at +15.6 dB.
-   During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
-   above that reading, then speak softly. Lower the floor if quiet words
-   need more lift. Raise it if room noise gets boosted.
+1. Download `Mic-Lift-<version>.pkg` from the
+   [latest release](https://github.com/tokarchyn/mic-lift/releases/latest)
+   and open it. Mic Lift needs macOS 14 or later.
+2. Enter your password when macOS asks. The installer adds Mic Lift and
+   Mic Lift Enhanced, restarts Mac audio and opens Mic Lift. It needs your
+   password because Mic Lift Enhanced is an audio driver that goes in a
+   system folder, `/Library/Audio/Plug-Ins/HAL`, and macOS only sees a new
+   driver after Mac audio restarts. The restart cuts all sound on the Mac
+   for a moment.
 
 ## Menu bar
 
@@ -211,7 +75,8 @@ them muted, it mutes them again the next time it opens.
 
 **Source microphone** in the window and **Source Microphone** in the menu
 bar choose the microphone Mic Lift listens to. Until you choose one,
-Mic Lift uses a connected Wireless GO RX. Any mono or stereo input works
+Mic Lift picks the first one in the list that isn’t built into the Mac
+and isn’t a virtual or aggregate device. Any mono or stereo input works
 at its own sample rate. Stereo sources are mixed to mono. Mic Lift
 Enhanced is left out of the list because it carries Mic Lift’s own output.
 Switching while audio is live restarts it on the new source. Mic Lift
@@ -329,8 +194,8 @@ Mic Lift is free software under the GNU General Public License v3.0. See
 Existential Audio Inc., also GPL-3.0. `driver/README.md` lists the changes.
 Mic Lift Enhanced is not an official BlackHole build.
 
-## Design references
+## Development
 
-- [Shure MOTIV Mix controls](https://www.shure.com/en-US/docs/guide/motiv-mix)
-- [OBS expander](https://obsproject.com/kb/expander-filter) and [limiter](https://obsproject.com/kb/limiter-filter)
-- [Wireless GO Gen 3 gain modes](https://rode.com/en-pl/user-guides/wireless-go-gen-3/adjusting-gain-modes-and-levels)
+[Developing Mic Lift](docs/development.md) covers building, testing and
+trying changes. [Releasing Mic Lift](docs/releasing.md) covers versions,
+the release workflow and signing.

@@ -162,9 +162,7 @@ define_class!(
         #[unsafe(method(source:))]
         fn source(&self, item: &NSMenuItem) {
             let id = item.tag() as u32;
-            if let (Some(uid), Some(title)) = (devices::uid(id), devices::title(id)) {
-                remember_source(&uid, &title);
-            }
+            remember_source(id);
             self.show_microphones();
             let live = self.ivars().pipe.borrow().as_ref().map(|pipe| pipe.route.mic);
             if live.is_some_and(|mic| mic != id) {
@@ -334,13 +332,16 @@ fn source_key() -> Option<String> {
     chosen_source().or_else(|| devices::source(None).and_then(devices::uid))
 }
 
-fn remember_source(uid: &str, title: &str) {
+fn remember_source(id: u32) {
+    let (Some(uid), Some(title)) = (devices::uid(id), devices::title(id)) else {
+        return;
+    };
     let defaults = NSUserDefaults::standardUserDefaults();
     for (key, value) in [
         (ns_string!("SourceMicrophone"), uid),
         (ns_string!("SourceMicrophoneName"), title),
     ] {
-        let value = NSString::from_str(value);
+        let value = NSString::from_str(&value);
         unsafe { defaults.setObject_forKey(Some(&value), key) };
     }
 }
@@ -429,6 +430,11 @@ impl App {
         let sources = devices::sources();
         let chosen = chosen_source();
         let source = devices::source(chosen.as_deref());
+        if chosen.is_none()
+            && let Some(id) = source
+        {
+            remember_source(id);
+        }
         let (menu, popup) = (&self.tray().sources, &self.panel().source);
         self.show_picker(menu, popup, &sources, source, sel!(source:));
         let title = source

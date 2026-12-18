@@ -96,10 +96,6 @@ pub fn uid(id: u32) -> Option<String> {
     text(id, kAudioDevicePropertyDeviceUID)
 }
 
-fn name(id: u32) -> Option<String> {
-    Some(title(id)?.to_lowercase().replace('ø', "o"))
-}
-
 fn device_with_uid(uid: &str) -> Option<u32> {
     let uid = NSString::from_str(uid);
     let qualifier: *const NSString = &*uid;
@@ -125,11 +121,14 @@ fn is_enhanced(id: u32) -> bool {
     uid(id).as_deref() == Some(ENHANCED_UID)
 }
 
-fn is_wireless_go(id: u32) -> bool {
-    matches!(
-        name(id).as_deref(),
-        Some("wireless go rx" | "rode wireless go rx" | "wireless go iii rx")
-    )
+fn is_external(id: u32) -> bool {
+    let not_external = [
+        kAudioDeviceTransportTypeBuiltIn,
+        kAudioDeviceTransportTypeVirtual,
+        kAudioDeviceTransportTypeAggregate,
+    ];
+    let transport = unsafe { property::<u32>(id, kAudioDevicePropertyTransportType, GLOBAL) };
+    !transport.is_some_and(|transport| not_external.contains(&transport))
 }
 
 pub struct Microphone {
@@ -158,10 +157,15 @@ pub fn sources() -> Vec<Microphone> {
 }
 
 pub fn source(chosen: Option<&str>) -> Option<u32> {
-    let mut ids = devices().into_iter().filter(|&id| !is_enhanced(id));
     match chosen {
-        Some(chosen) => ids.find(|&id| uid(id).as_deref() == Some(chosen)),
-        None => ids.find(|&id| is_wireless_go(id)),
+        Some(chosen) => devices()
+            .into_iter()
+            .filter(|&id| !is_enhanced(id))
+            .find(|&id| uid(id).as_deref() == Some(chosen)),
+        None => sources()
+            .into_iter()
+            .map(|mic| mic.id)
+            .find(|&id| is_external(id)),
     }
 }
 

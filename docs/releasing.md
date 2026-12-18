@@ -1,0 +1,85 @@
+# Releasing Mic Lift
+
+## Versions
+
+`CHANGELOG.toml` lists every version, newest first. The build takes the
+app’s version from the top entry. To release, add an entry above the
+others and push it to `main`:
+
+```toml
+[[release]]
+version = "1.6"
+new = ["A change people will notice."]
+fixes = ["A problem that no longer happens."]
+```
+
+Either list can be left out, but not both.
+
+`python3 .github/changelog.py plan` says whether a push to `main` would
+release, and `python3 .github/changelog.py notes` prints the release notes
+of the top entry. Both need Python 3.11 or later.
+
+## Release workflow
+
+The **Release** workflow in `.github/workflows/release.yml` runs on every
+push to `main`:
+
+- When the top version has no `v<version>` tag yet, it builds on a GitHub
+  macOS runner, signs the app, driver and installer with Developer ID and
+  has Apple notarize the installer. Then it creates the tag and a GitHub
+  release with the installer and the entry’s notes. If any step fails,
+  nothing is published, and the next push to `main` or **Re-run jobs**
+  on the failed run tries again.
+- When the tag exists, it only checks `CHANGELOG.toml` on a Linux runner.
+- A top version lower than the latest release fails the run.
+
+**Run workflow** on the repository’s Actions tab, from `main`, builds,
+signs and notarizes the installer and keeps it as a download on the run.
+It never releases.
+
+## Who can change main and use the secrets
+
+- Anyone can fork the repository and open a pull request. Only the
+  repository admin can push to `main` directly. Everyone else goes through
+  a pull request, and nobody can force-push or delete `main`.
+- Only the admin can move or delete `v*` release tags.
+- The signing secrets live in the `release` environment, and GitHub gives
+  them only to jobs running on `main`. The Release workflow runs only on
+  `main`, never for pull requests, so code in a pull request can’t reach
+  the secrets. Forks never get them either.
+- Workflows from outside contributors’ pull requests wait for the admin’s
+  approval before they run, and workflows may use only actions made by
+  GitHub, pinned to a commit.
+
+## One-time setup
+
+This needs a paid Apple Developer Program membership.
+
+1. In Xcode → Settings → Accounts, select your team, click
+   **Manage Certificates…** and add a **Developer ID Application** and a
+   **Developer ID Installer** certificate.
+2. Right-click each one, choose **Export Certificate…**, and save them as
+   `DeveloperIDApplication.p12` and `DeveloperIDInstaller.p12` with the
+   same password.
+3. Create an app-specific password at appleid.apple.com → Sign-In and
+   Security → App-Specific Passwords.
+4. Add the secrets to the `release` environment. A `gh secret set`
+   without piped input asks for the value:
+
+   ```sh
+   base64 -i DeveloperIDApplication.p12 | gh secret set DEVELOPER_ID_APPLICATION_P12 --env release
+   base64 -i DeveloperIDInstaller.p12 | gh secret set DEVELOPER_ID_INSTALLER_P12 --env release
+   gh secret set P12_PASSWORD --env release
+   gh secret set APPLE_ID --env release
+   gh secret set APPLE_TEAM_ID --env release
+   gh secret set APPLE_APP_PASSWORD --env release
+   ```
+
+   `APPLE_ID` is your Apple Account email, `APPLE_TEAM_ID` is the Team ID
+   from developer.apple.com/account → Membership details, and
+   `APPLE_APP_PASSWORD` is the app-specific password. Then delete the
+   `.p12` files or keep them somewhere safe.
+5. To sign and notarize with `./package.sh` on this Mac too, keep the
+   certificates in your keychain and store the same credentials as the
+   `mic-lift` profile. It asks for the app-specific password:
+   `xcrun notarytool store-credentials mic-lift --apple-id <email> --team-id <Team ID>`.
