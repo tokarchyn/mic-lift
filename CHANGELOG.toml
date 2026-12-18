@@ -3,7 +3,8 @@ version = "1.5"
 new = [
   "Mic Lift Enhanced, a microphone built into Mic Lift, replaces BlackHole 2ch. The installer sets it up, so there is nothing else to install.",
   "Turning enhancement on makes Mic Lift Enhanced the Mac microphone. Turning it off switches back to your microphone.",
-  "Mute All Microphones, in the menu bar or with a shortcut you record, mutes every microphone the Mac can mute. The menu bar icon turns red with an exclamation mark when some can’t be muted.",
+  "Mute All Microphones, in the menu bar or with a shortcut you record, mutes every microphone the Mac can mute.",
+  "If another app or Siri turns a muted microphone back on, Mic Lift mutes it again and the menu says who did it. The menu bar icon turns red with an exclamation mark when a microphone can’t be muted or another app keeps turning it on.",
   "Choose the source microphone. Any mono or stereo input works at its own sample rate.",
   "Choose the Mac microphone from the window or the menu bar.",
   "Tune your voice: record a few takes, compare versions by ear and save the settings you like for each microphone.",

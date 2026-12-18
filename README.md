@@ -24,9 +24,9 @@ Closing the window keeps Mic Lift running, including any live audio.
 Click the menu bar icon to show the window and see the current status.
 The rest of the menu has three sections:
 
-- **Mute All Microphones** and **Ignored Microphones**. While microphones
-  are muted, a line under the first item lists any that are still on
-  because they can’t be muted.
+- **Mute All Microphones** and **Ignored Microphones**. Lines under the
+  first item say which microphones aren’t in the state you chose and why,
+  and which one Mic Lift last set back after another app changed it.
 - **Enhancement** and, while enhancement is on, **Source Microphone**.
 - **Mac Microphone**.
 
@@ -38,8 +38,9 @@ The icon is always a waveform:
 - **Plain, with a slash:** microphones are muted.
 - **Red:** microphones are on.
 - **Sparkle in the corner:** enhancement is on and Mic Lift is boosting your voice.
-- **Red with an exclamation mark:** you muted all microphones, but some
-  can’t be muted and are still on. The menu lists them. Ignore them in
+- **Red with an exclamation mark:** some microphones aren’t in the state
+  you chose, for example because they can’t be muted or another app keeps
+  turning them on. The menu lists them and says why. Ignore them in
   **Ignored Microphones** to clear the warning.
 
 The exclamation mark takes the sparkle’s place while enhancement is on.
@@ -53,9 +54,22 @@ Apps where you chose a specific microphone are muted too. Some devices,
 such as the Wireless GO RX, have no mute control. The menu lists them as
 **can’t be muted**.
 
-Mic Lift keeps every microphone in the same state when you connect one
-or switch the Mac microphone. If the Mac microphone is muted or unmuted
-somewhere else, Mic Lift follows it and updates the icon.
+Mic Lift keeps every microphone in the state you chose. When another app
+mutes or unmutes one, Mic Lift sets it back right away, and it checks
+every 2 seconds in case it missed a change. A line under
+**Mute All Microphones** says what happened, such as
+**Siri turned on MacBook Air Microphone · muted again just now**.
+
+Siri does this on its own: while **Listen for** is on in Siri settings
+and sound plays through the built-in speakers, macOS turns on the built-in
+microphone so Siri can tell your voice from the sound playing, and mutes
+it again when the sound stops. Mic Lift mutes it again at once.
+
+If an app turns a microphone back on within 2 seconds three times in a
+row, or Mic Lift has to set it back 10 times in 10 seconds, Mic Lift
+stops and the menu says, for example, **Another app keeps turning on
+Shure MVX2U**. Choose **Try Again** once that app lets go, or ignore the
+microphone.
 
 **Ignored Microphones** in the menu bar and **Ignore** in the window list
 every microphone. Click one to ignore it or stop ignoring it. Mic Lift

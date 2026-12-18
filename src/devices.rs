@@ -14,6 +14,7 @@ const OUTPUT: u32 = kAudioObjectPropertyScopeOutput;
 
 const ENHANCED_UID: &str = "MicLiftEnhanced_UID";
 const BUS_UID: &str = "MicLiftEnhanced_2_UID";
+const SIRI_BUNDLE_ID: &str = "com.apple.CoreSpeech";
 
 fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -59,7 +60,11 @@ fn size(id: u32, key: u32, scope: u32) -> u32 {
 }
 
 fn devices() -> Vec<u32> {
-    let mut bytes = size(SYSTEM, kAudioHardwarePropertyDevices, GLOBAL);
+    system_objects(kAudioHardwarePropertyDevices)
+}
+
+fn system_objects(key: u32) -> Vec<u32> {
+    let mut bytes = size(SYSTEM, key, GLOBAL);
     if bytes == 0 {
         return vec![];
     }
@@ -67,7 +72,7 @@ fn devices() -> Vec<u32> {
     let status = unsafe {
         AudioObjectGetPropertyData(
             SYSTEM,
-            NonNull::from(&mut address(kAudioHardwarePropertyDevices, GLOBAL)),
+            NonNull::from(&mut address(key, GLOBAL)),
             0,
             ptr::null(),
             NonNull::from(&mut bytes),
@@ -121,14 +126,40 @@ fn is_enhanced(id: u32) -> bool {
     uid(id).as_deref() == Some(ENHANCED_UID)
 }
 
+fn transport(id: u32) -> Option<u32> {
+    unsafe { property::<u32>(id, kAudioDevicePropertyTransportType, GLOBAL) }
+}
+
 fn is_external(id: u32) -> bool {
     let not_external = [
         kAudioDeviceTransportTypeBuiltIn,
         kAudioDeviceTransportTypeVirtual,
         kAudioDeviceTransportTypeAggregate,
     ];
-    let transport = unsafe { property::<u32>(id, kAudioDevicePropertyTransportType, GLOBAL) };
-    !transport.is_some_and(|transport| not_external.contains(&transport))
+    !transport(id).is_some_and(|transport| not_external.contains(&transport))
+}
+
+pub fn is_built_in(id: u32) -> bool {
+    transport(id) == Some(kAudioDeviceTransportTypeBuiltIn)
+}
+
+pub fn built_in_speakers_playing() -> bool {
+    devices().into_iter().any(|id| {
+        is_built_in(id)
+            && size(id, kAudioDevicePropertyStreams, OUTPUT) > 0
+            && unsafe { property::<u32>(id, kAudioDevicePropertyDeviceIsRunningSomewhere, GLOBAL) }
+                == Some(1)
+    })
+}
+
+pub fn siri_listening() -> bool {
+    system_objects(kAudioHardwarePropertyProcessObjectList)
+        .into_iter()
+        .any(|process| {
+            text(process, kAudioProcessPropertyBundleID).as_deref() == Some(SIRI_BUNDLE_ID)
+                && unsafe { property::<u32>(process, kAudioProcessPropertyIsRunningInput, GLOBAL) }
+                    == Some(1)
+        })
 }
 
 pub struct Microphone {

@@ -35,6 +35,9 @@ use std::ptr::{self, NonNull};
 use tray::Tray;
 use waveform::Waveform;
 
+const HOLD_INTERVAL: f64 = 2.0;
+const SECOND_LOOK: f64 = 0.5;
+
 #[derive(Default)]
 struct State {
     panel: OnceCell<Panel>,
@@ -70,6 +73,7 @@ define_class!(
                 app.resume();
             });
             self.keep_mute();
+            self.timer(HOLD_INTERVAL, sel!(holdMute:), true);
             self.listen_for_shortcut();
             if enhancing() {
                 self.use_enhanced();
@@ -90,9 +94,7 @@ define_class!(
         fn terminating(&self, _: &NSNotification) {
             self.ivars().pipe.take();
             self.return_to_source();
-            if mute::is_off() {
-                mute::apply(false);
-            }
+            mute::release();
         }
     }
 
@@ -128,6 +130,15 @@ define_class!(
 
         #[unsafe(method(switchMicrophone:))]
         fn switch_microphone_now(&self, _: &AnyObject) { self.switch_microphone(); }
+
+        #[unsafe(method(tryAgain:))]
+        fn try_again(&self, _: &AnyObject) {
+            mute::try_again();
+            self.show_switch();
+        }
+
+        #[unsafe(method(holdMute:))]
+        fn hold_mute_now(&self, _: &NSTimer) { self.hold_mute(); }
 
         #[unsafe(method(ignore:))]
         fn ignore(&self, item: &NSMenuItem) {
@@ -402,9 +413,13 @@ impl App {
     }
 
     fn repeating(&self, action: Sel) -> Retained<NSTimer> {
+        self.timer(0.06, action, true)
+    }
+
+    fn timer(&self, seconds: f64, action: Sel, repeats: bool) -> Retained<NSTimer> {
         unsafe {
             let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
-                0.06, self, action, None, true,
+                seconds, self, action, None, repeats,
             );
             NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
             timer
@@ -527,10 +542,7 @@ impl App {
             if self.ivars().watched.borrow_mut().insert(microphone.id) {
                 let app = self.retain();
                 let id = microphone.id;
-                devices::watch_mute(id, move || {
-                    mute::adopt(id);
-                    app.show_switch();
-                });
+                devices::watch_mute(id, move || app.hold_mute());
             }
         }
         self.show_switch();
@@ -541,9 +553,15 @@ impl App {
         self.show_switch();
     }
 
+    fn hold_mute(&self) {
+        if mute::hold() {
+            self.timer(SECOND_LOOK, sel!(holdMute:), false);
+        }
+        self.show_switch();
+    }
+
     fn show_switch(&self) {
-        self.tray()
-            .show_switch(mute::is_off(), mute::caveat());
+        self.tray().show_switch(mute::is_off(), mute::report());
     }
 
     fn listen_for_shortcut(&self) {

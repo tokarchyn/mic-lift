@@ -1,4 +1,4 @@
-use crate::{App, icon};
+use crate::{App, icon, mute::Report};
 use objc2::{
     MainThreadOnly,
     rc::Retained,
@@ -13,8 +13,10 @@ use std::cell::{Cell, RefCell};
 pub struct Tray {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
+    menu: Retained<NSMenu>,
     switch: Retained<NSMenuItem>,
-    caveat: Retained<NSMenuItem>,
+    lines: RefCell<Vec<Retained<NSMenuItem>>>,
+    try_again: Retained<NSMenuItem>,
     toggle: Retained<NSMenuItem>,
     source: Retained<NSMenuItem>,
     pub sources: Retained<NSMenu>,
@@ -24,7 +26,7 @@ pub struct Tray {
     message: RefCell<String>,
     live: Cell<bool>,
     off: Cell<bool>,
-    still_on: RefCell<Option<String>>,
+    report: RefCell<Option<Report>>,
 }
 
 fn symbol(name: &NSString) -> Option<Retained<NSImage>> {
@@ -68,9 +70,12 @@ impl Tray {
             Some(sel!(switchMicrophone:)),
             ns_string!("waveform.slash"),
         );
-        let caveat = add("", None, ns_string!("exclamationmark.triangle"));
-        caveat.setEnabled(false);
-        caveat.setHidden(true);
+        let try_again = add(
+            "Try Again",
+            Some(sel!(tryAgain:)),
+            ns_string!("arrow.clockwise"),
+        );
+        try_again.setHidden(true);
         let ignored = NSMenu::new(mtm);
         add("Ignored Microphones", None, ns_string!("eye.slash")).setSubmenu(Some(&ignored));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -93,8 +98,10 @@ impl Tray {
         Self {
             item,
             status,
+            menu,
             switch,
-            caveat,
+            lines: RefCell::default(),
+            try_again,
             toggle,
             source,
             sources,
@@ -104,7 +111,7 @@ impl Tray {
             message: RefCell::default(),
             live: Cell::new(false),
             off: Cell::new(false),
-            still_on: RefCell::default(),
+            report: RefCell::default(),
         }
     }
 
@@ -118,12 +125,42 @@ impl Tray {
         self.draw();
     }
 
-    pub fn show_switch(&self, off: bool, caveat: Option<String>) {
-        self.caveat.setHidden(caveat.is_none());
-        if let Some(caveat) = &caveat {
-            self.caveat.setTitle(&NSString::from_str(caveat));
+    pub fn show_switch(&self, off: bool, report: Report) {
+        if self.off.get() == off && self.report.borrow().as_ref() == Some(&report) {
+            return;
         }
-        self.still_on.replace(caveat);
+        for line in self.lines.take() {
+            self.menu.removeItem(&line);
+        }
+        let warnings = report
+            .warnings
+            .iter()
+            .map(|warning| (warning, ns_string!("exclamationmark.triangle")));
+        let note = report
+            .note
+            .iter()
+            .map(|note| (note, ns_string!("arrow.uturn.backward")));
+        let below = self.menu.indexOfItem(&self.switch) + 1;
+        let lines = warnings
+            .chain(note)
+            .enumerate()
+            .map(|(offset, (title, image))| {
+                let line = unsafe {
+                    self.menu.insertItemWithTitle_action_keyEquivalent_atIndex(
+                        &NSString::from_str(title),
+                        None,
+                        ns_string!(""),
+                        below + offset as isize,
+                    )
+                };
+                line.setEnabled(false);
+                line.setImage(symbol(image).as_deref());
+                line
+            })
+            .collect();
+        self.lines.replace(lines);
+        self.try_again.setHidden(!report.can_try_again);
+        self.report.replace(Some(report));
         self.off.set(off);
         self.switch.setState(off.into());
         self.draw();
@@ -134,21 +171,29 @@ impl Tray {
             return;
         };
         let off = self.off.get();
-        let still_on = self.still_on.borrow();
-        let corner = if still_on.is_some() {
+        let report = self.report.borrow();
+        let warnings = report
+            .as_ref()
+            .map_or(&[][..], |report| report.warnings.as_slice());
+        let corner = if !warnings.is_empty() {
             Some(ns_string!("exclamationmark"))
         } else if self.live.get() {
             Some(ns_string!("sparkle"))
         } else {
             None
         };
-        let state = match still_on.as_deref() {
-            Some(still_on) => format!("Microphones muted. {still_on}"),
-            None if off => "Microphones muted".into(),
-            None => "Microphones on".into(),
+        let switch_state = if off {
+            "Microphones muted"
+        } else {
+            "Microphones on"
+        };
+        let state = if warnings.is_empty() {
+            switch_state.to_owned()
+        } else {
+            format!("{switch_state}. {}", warnings.join(". "))
         };
         let name = crate::name();
-        let live = !off || still_on.is_some();
+        let live = !off || !warnings.is_empty();
         let image = icon::waveform(!live, live, corner);
         image.setAccessibilityDescription(Some(&NSString::from_str(&format!("{name}: {state}"))));
         button.setImage(Some(&image));
