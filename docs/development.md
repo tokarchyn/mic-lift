@@ -55,7 +55,10 @@ Two running copies would both send audio to it, so only one runs at a time.
 
 `./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/`.
 The installer adds the app and the driver, restarts Core Audio and opens
-Mic Lift. With a Developer ID Installer certificate in the keychain, the
+Mic Lift. `installer/Distribution.xml` sets its title, its welcome and
+closing pages from `installer/resources`, its logo, made from the app icon,
+and its limits: Apple silicon and macOS 14 or later. `installer/scripts`
+holds the scripts that run during the install. With a Developer ID Installer certificate in the keychain, the
 script also signs the installer, has Apple notarize it with the `mic-lift`
 notarytool profile and staples the result. Otherwise the installer is
 unsigned. [Releasing](releasing.md#one-time-setup) explains how to set up

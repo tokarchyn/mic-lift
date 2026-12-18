@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>MicLift.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.miclift.wirelessgo</string>
+	<string>io.github.tokarchyn.miclift</string>
 	<key>CFBundleName</key>
 	<string>Mic Lift</string>
 	<key>CFBundlePackageType</key>
@@ -21,6 +21,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Send your boosted Wireless GO microphone to Mic Lift Enhanced while Mic Lift is running. No audio is saved.</string>
+	<string>Mic Lift listens to the microphone you choose to boost your voice into Mic Lift Enhanced and to record takes while you tune it. No audio is saved.</string>
 </dict>
 </plist>

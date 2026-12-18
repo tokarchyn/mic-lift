@@ -2,6 +2,8 @@
 set -eu
 
 "$(dirname "$0")/install-driver"
+retired_package=local.miclift.wirelessgo.pkg
+pkgutil --forget "$retired_package" >/dev/null 2>&1 || true
 
 user=$(stat -f %Su /dev/console)
 if [ "$user" != root ]; then

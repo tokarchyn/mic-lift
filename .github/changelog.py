@@ -11,7 +11,7 @@ VERSION_PATTERN = re.compile(r"\d+\.\d+(?:\.\d+)?")
 SECTIONS = {"new": "What's new", "fixes": "Fixes"}
 INSTALL = """\
 ## Install
-1. Download `Mic-Lift-{version}.pkg` and open it. Mic Lift needs macOS 14 or later.
+1. Download `Mic-Lift-{version}.pkg` and open it. Mic Lift needs a Mac with Apple silicon and macOS 14 or later.
 2. Enter your password when asked. The installer adds Mic Lift and its **Mic Lift Enhanced** microphone, restarts Mac audio and opens Mic Lift.
 """
 USAGE = "usage: changelog.py plan | notes [version]"

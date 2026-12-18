@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Mic Lift</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <allowed-os-versions>
+        <os-version min="14.0"/>
+    </allowed-os-versions>
+    <choices-outline>
+        <line choice="mic-lift"/>
+    </choices-outline>
+    <choice id="mic-lift" visible="false" title="Mic Lift">
+        <pkg-ref id="io.github.tokarchyn.miclift.pkg"/>
+    </choice>
+    <pkg-ref id="io.github.tokarchyn.miclift.pkg" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

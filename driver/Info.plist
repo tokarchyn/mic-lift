@@ -5,7 +5,7 @@
 	<key>CFBundleExecutable</key>
 	<string>MicLiftEnhanced</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.miclift.wirelessgo.enhanced</string>
+	<string>io.github.tokarchyn.miclift.enhanced</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

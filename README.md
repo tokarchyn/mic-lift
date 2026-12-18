@@ -10,7 +10,8 @@ on the Mac from the menu bar or a shortcut.
 
 1. Download `Mic-Lift-<version>.pkg` from the
    [latest release](https://github.com/tokarchyn/mic-lift/releases/latest)
-   and open it. Mic Lift needs macOS 14 or later.
+   and open it. Mic Lift needs a Mac with Apple silicon and macOS 14 or
+   later.
 2. Enter your password when macOS asks. The installer adds Mic Lift and
    Mic Lift Enhanced, restarts Mac audio and opens Mic Lift. It needs your
    password because Mic Lift Enhanced is an audio driver that goes in a
@@ -145,13 +146,19 @@ microphone is silent.
 
 If you used Mic Lift with BlackHole 2ch before, choose **Mic Lift Enhanced**
 in apps where you picked BlackHole 2ch. Mic Lift no longer uses BlackHole,
-so you can uninstall it if nothing else needs it.
+so if nothing else needs it, uninstall it with:
+
+```sh
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver
+sudo pkgutil --forget audio.existential.BlackHole2ch
+sudo killall coreaudiod
+```
 
 To uninstall Mic Lift and its driver, quit Mic Lift and run:
 
 ```sh
 sudo rm -rf "/Applications/Mic Lift.app" "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"
-sudo pkgutil --forget local.miclift.wirelessgo.pkg
+sudo pkgutil --forget io.github.tokarchyn.miclift.pkg
 sudo killall coreaudiod
 ```
 

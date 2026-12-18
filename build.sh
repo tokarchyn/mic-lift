@@ -46,7 +46,7 @@ cp Info.plist "$plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$plist"
 plutil -replace CFBundleVersion -string "$version" "$plist"
 if [ "${1:-}" = dev ]; then
-    plutil -replace CFBundleIdentifier -string local.miclift.wirelessgo.dev "$plist"
+    plutil -replace CFBundleIdentifier -string "$(plutil -extract CFBundleIdentifier raw Info.plist).dev" "$plist"
     plutil -replace CFBundleName -string "$name" "$plist"
     plutil -replace CFBundleDisplayName -string "$name" "$plist"
 fi

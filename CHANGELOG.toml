@@ -1,4 +1,15 @@
 [[release]]
+version = "1.5.1"
+new = [
+  "Mic Lift has a new app identifier, so it starts with fresh settings. Choose your source microphone, shortcut and ignored microphones again, and turn Open at Login back on. macOS asks for microphone access again.",
+  "The installer shows what Mic Lift does and ends with how to start.",
+]
+fixes = [
+  "The installer only runs on Macs with Apple silicon and macOS 14 or later, which Mic Lift needs, instead of installing an app that can’t open.",
+  "The microphone access prompt says what Mic Lift does with your microphone instead of naming the Wireless GO.",
+]
+
+[[release]]
 version = "1.5"
 new = [
   "Mic Lift Enhanced, a microphone built into Mic Lift, replaces BlackHole 2ch. The installer sets it up, so there is nothing else to install.",
