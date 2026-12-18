@@ -29,6 +29,13 @@ pub fn try_again() {
     apply(is_off());
 }
 
+/// Core Audio restarts with new device IDs and may reset mutes on its own.
+/// Mic Lift sets every microphone again without blaming another app.
+pub fn forget_devices() {
+    GUARD.with_borrow_mut(Guard::forget_devices);
+    apply(is_off());
+}
+
 pub fn release() {
     if is_off() {
         GUARD.with_borrow_mut(Guard::reset);
@@ -228,6 +235,13 @@ impl Guard {
         self.fights.remove(&id);
         self.stuck.remove(&id);
         self.refused.remove(&id);
+    }
+
+    fn forget_devices(&mut self) {
+        self.known.clear();
+        self.fights.clear();
+        self.stuck.clear();
+        self.refused.clear();
     }
 
     fn forget_missing(&mut self, present: &[Microphone]) {

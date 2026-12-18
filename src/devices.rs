@@ -208,6 +208,10 @@ fn bus() -> Option<u32> {
     device_with_uid(BUS_UID)
 }
 
+pub fn enhanced_present() -> bool {
+    enhanced().is_some() && bus().is_some()
+}
+
 pub fn system_microphone() -> Option<u32> {
     unsafe { property::<u32>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, GLOBAL) }
         .filter(|&id| id != kAudioObjectUnknown)
@@ -253,7 +257,30 @@ pub fn set_muted(id: u32, muted: bool) -> Result<(), i32> {
     set_u32(id, kAudioDevicePropertyMute, INPUT, muted.into())
 }
 
-fn listen(id: u32, keys: &[(u32, u32)], changed: impl Fn() + 'static) {
+/// Stops listening when dropped.
+pub struct Listener {
+    id: u32,
+    keys: Vec<(u32, u32)>,
+    block: RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // After Core Audio restarts, the old registrations may already be gone.
+        for &(key, scope) in &self.keys {
+            unsafe {
+                AudioObjectRemovePropertyListenerBlock(
+                    self.id,
+                    NonNull::from(&mut address(key, scope)),
+                    Some(DispatchQueue::main()),
+                    RcBlock::as_ptr(&self.block),
+                );
+            }
+        }
+    }
+}
+
+fn listen(id: u32, keys: &[(u32, u32)], changed: impl Fn() + 'static) -> Listener {
     let block = RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| changed());
     for &(key, scope) in keys {
         unsafe {
@@ -265,18 +292,33 @@ fn listen(id: u32, keys: &[(u32, u32)], changed: impl Fn() + 'static) {
             );
         }
     }
+    Listener {
+        id,
+        keys: keys.to_vec(),
+        block,
+    }
 }
 
-pub fn watch_microphones(changed: impl Fn() + 'static) {
+pub fn watch_microphones(changed: impl Fn() + 'static) -> Listener {
     let keys = [
         (kAudioHardwarePropertyDevices, GLOBAL),
         (kAudioHardwarePropertyDefaultInputDevice, GLOBAL),
     ];
-    listen(SYSTEM, &keys, changed);
+    listen(SYSTEM, &keys, changed)
 }
 
-pub fn watch_mute(id: u32, changed: impl Fn() + 'static) {
-    listen(id, &[(kAudioDevicePropertyMute, INPUT)], changed);
+pub fn watch_mute(id: u32, changed: impl Fn() + 'static) -> Listener {
+    listen(id, &[(kAudioDevicePropertyMute, INPUT)], changed)
+}
+
+/// Core Audio forgets every listener and device ID when it restarts, for
+/// example after Mic Lift Enhanced is installed.
+pub fn watch_restart(restarted: impl Fn() + 'static) -> Listener {
+    listen(
+        SYSTEM,
+        &[(kAudioHardwarePropertyServiceRestarted, GLOBAL)],
+        restarted,
+    )
 }
 
 fn float_format(id: u32, scope: u32) -> Option<AudioStreamBasicDescription> {
@@ -331,10 +373,10 @@ impl Route {
         } else {
             "Choose a source microphone."
         })?;
-        let bus = bus().ok_or("Mic Lift Enhanced is missing. Reinstall Mic Lift.")?;
+        let bus = bus().ok_or("Mic Lift Enhanced is missing. Turn on Enhancement to install it.")?;
         let rate = unsafe { property::<f64>(bus, kAudioDevicePropertyNominalSampleRate, GLOBAL) }
             .filter(|&r| r == 48000.0 || r == 44100.0)
-            .ok_or("Mic Lift Enhanced isn’t set up right. Reinstall Mic Lift.")?;
+            .ok_or("Mic Lift Enhanced isn’t set up right.")?;
         let mic_rate = mono_or_stereo_input_rate(mic)
             .ok_or("Set the source microphone to mono or stereo in Audio MIDI Setup.")?;
         let route = Self {

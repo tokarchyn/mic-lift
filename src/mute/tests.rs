@@ -252,3 +252,21 @@ fn leaves_out_the_note_while_that_microphone_is_kept_on() {
         None
     );
 }
+
+#[test]
+fn forgets_fights_after_an_audio_restart_but_keeps_the_note() {
+    let at = clock();
+    let mut guard = Guard::default();
+    guard.known.insert(MIC);
+    for ms in [0, 40, 80, 120] {
+        guard.changed(MIC, BUILT_IN, true, false, at(ms));
+    }
+    guard.refused.insert(MIC);
+    assert!(guard.stuck.contains_key(&MIC));
+    guard.forget_devices();
+    assert!(guard.known.is_empty());
+    assert!(guard.fights.is_empty());
+    assert!(guard.stuck.is_empty());
+    assert!(guard.refused.is_empty());
+    assert!(guard.last.is_some());
+}

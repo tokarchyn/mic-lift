@@ -1,127 +1,21 @@
 use super::{App, Compared, Guide, Phase, State, Step};
 use crate::{
-    panel::{FOOTER_HEIGHT, FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary, title_row},
+    canvas::{BODY, Button, Canvas, END, Label, Surface, frame, primary_style, symbol},
+    panel::{FOOTER_HEIGHT, FOOTER_ROW, MARGIN, WIDTH, accent, rect, secondary, title_row},
     tune::{MAX_CHOICES, Tone, Variant},
     waveform::Waveform,
 };
-use objc2::{MainThreadOnly, rc::Retained, runtime::Sel, sel};
+use objc2::{MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::*;
-use objc2_foundation::{MainThreadMarker, NSArray, NSRect, NSString, ns_string};
+use objc2_foundation::{NSArray, NSRect, NSString, ns_string};
 
-type Label = Retained<NSTextField>;
-type Button = Retained<NSButton>;
-type Surface = Retained<NSBox>;
-const BODY: f64 = WIDTH - 2. * MARGIN;
-const END: f64 = WIDTH - MARGIN;
 const GAP: f64 = 14.;
 const AFTER_CANCEL: f64 = MARGIN + 88.;
 mod recording;
 use recording::Recording;
 
-fn frame(x: f64, row: f64, width: f64, height: f64) -> NSRect {
-    rect(x, HEIGHT - row - height * 0.5, width, height)
-}
-
-fn symbol(name: &str) -> Option<Retained<NSImage>> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
-}
-
 fn show(label: &NSTextField, text: &str) {
     label.setStringValue(&NSString::from_str(text));
-}
-
-fn primary_style(button: &NSButton) {
-    button.setBordered(false);
-    button.setImagePosition(NSCellImagePosition::ImageLeft);
-    button.setImageHugsTitle(true);
-    button.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(0.08, 1.)));
-    button.setFont(Some(&NSFont::systemFontOfSize_weight(13., unsafe {
-        NSFontWeightSemibold
-    })));
-}
-
-struct Canvas {
-    view: Retained<NSView>,
-    mtm: MainThreadMarker,
-}
-
-impl Canvas {
-    fn new(mtm: MainThreadMarker) -> Self {
-        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., WIDTH, HEIGHT));
-        Self { view, mtm }
-    }
-
-    fn add(&self, item: &NSView, x: f64, row: f64, w: f64, h: f64) {
-        item.setFrame(rect(x, HEIGHT - row - h * 0.5, w, h));
-        self.view.addSubview(item);
-    }
-
-    fn surface(&self, frame: NSRect, color: &NSColor, radius: f64) -> Retained<NSBox> {
-        let fill = NSBox::new(self.mtm);
-        fill.setBoxType(NSBoxType::Custom);
-        fill.setTitlePosition(NSTitlePosition::NoTitle);
-        fill.setBorderWidth(0.);
-        fill.setCornerRadius(radius);
-        fill.setFillColor(color);
-        fill.setFrame(frame);
-        self.view.addSubview(&fill);
-        fill
-    }
-
-    fn label(&self, text: &str, x: f64, row: f64, w: f64, size: f64, bold: bool) -> Label {
-        let item = NSTextField::labelWithString(&NSString::from_str(text), self.mtm);
-        let weight = if bold {
-            unsafe { NSFontWeightSemibold }
-        } else {
-            unsafe { NSFontWeightRegular }
-        };
-        item.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
-        item.setTextColor(Some(&NSColor::colorWithWhite_alpha(0.94, 1.)));
-        item.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let height = item.fittingSize().height;
-        self.add(&item, x, row, w, height);
-        item
-    }
-
-    fn paragraph(&self, x: f64, row: f64, w: f64, h: f64, size: f64) -> Label {
-        let item = NSTextField::wrappingLabelWithString(ns_string!(""), self.mtm);
-        item.setFont(Some(&NSFont::systemFontOfSize(size)));
-        item.setTextColor(Some(&secondary()));
-        item.setPreferredMaxLayoutWidth(w);
-        self.add(&item, x, row, w, h);
-        item
-    }
-
-    fn button(&self, app: &App, title: &str, action: Sel) -> Retained<NSButton> {
-        let button = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str(title),
-                Some(app),
-                Some(action),
-                self.mtm,
-            )
-        };
-        button.setBordered(false);
-        button.setImagePosition(NSCellImagePosition::ImageLeft);
-        button.setImageHugsTitle(true);
-        button.setContentTintColor(Some(&secondary()));
-        button
-    }
-}
-
-impl Canvas {
-    fn centered(&self, text: &str, row: f64, size: f64, bold: bool) -> Label {
-        let l = self.label(text, MARGIN, row, BODY, size, bold);
-        l.setAlignment(NSTextAlignment::Center);
-        l
-    }
-    fn primary(&self, app: &App, action: Sel, width: f64) -> (Button, Surface) {
-        let fill = self.surface(frame(END - width, FOOTER_ROW, width, 34.), &accent(), 10.);
-        let b = self.button(app, "", action);
-        primary_style(&b);
-        self.add(&b, END - width, FOOTER_ROW, width, 34.);
-        (b, fill)
-    }
 }
 
 fn center_text(label: &NSTextField, row: f64) {

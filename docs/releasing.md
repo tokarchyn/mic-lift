@@ -25,16 +25,17 @@ The **Release** workflow in `.github/workflows/release.yml` runs on every
 push to `main`:
 
 - When the top version has no `v<version>` tag yet, it builds on a GitHub
-  macOS runner, signs the app, driver and installer with Developer ID and
-  has Apple notarize the installer. Then it creates the tag and a GitHub
-  release with the installer and the entry’s notes. If any step fails,
+  macOS runner, signs the app, the driver, the driver installer and the
+  disk image with Developer ID and has Apple notarize the driver installer
+  and the disk image. Then it creates the tag and a GitHub release with
+  the disk image and the entry’s notes. If any step fails,
   nothing is published, and the next push to `main` or **Re-run jobs**
   on the failed run tries again.
 - When the tag exists, it only checks `CHANGELOG.toml` on a Linux runner.
 - A top version lower than the latest release fails the run.
 
 **Run workflow** on the repository’s Actions tab, from `main`, builds,
-signs and notarizes the installer and keeps it as a download on the run.
+signs and notarizes the disk image and keeps it as a download on the run.
 It never releases.
 
 ## Who can change main and use the secrets

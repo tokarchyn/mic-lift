@@ -11,8 +11,8 @@ VERSION_PATTERN = re.compile(r"\d+\.\d+(?:\.\d+)?")
 SECTIONS = {"new": "What's new", "fixes": "Fixes"}
 INSTALL = """\
 ## Install
-1. Download `Mic-Lift-{version}.pkg` and open it. Mic Lift needs a Mac with Apple silicon and macOS 14 or later.
-2. Enter your password when asked. The installer adds Mic Lift and its **Mic Lift Enhanced** microphone, restarts Mac audio and opens Mic Lift.
+1. Download `Mic-Lift-{version}.dmg`, open it and drag Mic Lift to Applications. Mic Lift needs a Mac with Apple silicon and macOS 14 or later.
+2. Open Mic Lift. Muting and switching microphones work right away. To boost your voice, turn on **Enhancement**: Mic Lift opens an installer for its **Mic Lift Enhanced** microphone, which asks for your password and restarts Mac audio.
 """
 USAGE = "usage: changelog.py plan | notes [version]"
 

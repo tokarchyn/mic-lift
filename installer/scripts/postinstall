@@ -1,11 +1,5 @@
 #!/bin/sh
-set -eu
-
-"$(dirname "$0")/install-driver"
-retired_package=local.miclift.wirelessgo.pkg
-pkgutil --forget "$retired_package" >/dev/null 2>&1 || true
-
-user=$(stat -f %Su /dev/console)
-if [ "$user" != root ]; then
-    launchctl asuser "$(id -u "$user")" sudo -u "$user" open "/Applications/Mic Lift.app" || true
-fi
+for retired_package in local.miclift.wirelessgo.pkg io.github.tokarchyn.miclift.pkg; do
+    pkgutil --forget "$retired_package" >/dev/null 2>&1 || true
+done
+killall coreaudiod || true

@@ -17,6 +17,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSPopover", "NSResponder", "NSRunningApplication", "NSScreen", "NSSegmentedCell",
     "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton",
     "NSStatusItem", "NSSwitch", "NSText", "NSTextField", "NSView", "NSViewController", "NSVisualEffectView", "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-foundation = "0.3"
 objc2-core-audio = "0.3"

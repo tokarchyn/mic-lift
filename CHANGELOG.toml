@@ -1,4 +1,18 @@
 [[release]]
+version = "1.6"
+new = [
+  "A redesigned window puts Mute All, the Mac microphone and Enhancement in their own cards. Mute All and Enhancement are switches, a live waveform shows your enhanced voice, and meters compare the source microphone with the enhanced output.",
+  "Information buttons beside the voice and processing settings explain each one with a listening example. Quiet floor is now Boost threshold, Voice target is Target loudness and 75 Hz low cut is Reduce rumble.",
+  "In Tune your voice, select any take to preview its prompt, and click Record again to replace it. Mic Lift asks you to read a sentence again when it needs another take.",
+  "Mic Lift comes as a disk image: drag it to Applications. Installing it no longer asks for your password.",
+  "Mic Lift Enhanced is installed the first time you turn on Enhancement. Until then the Enhancement card explains what it does, and muting and switching microphones work without it.",
+  "When a new Mic Lift needs a newer Mic Lift Enhanced, turning on Enhancement offers the update. Updates that don’t change it never ask for your password.",
+]
+fixes = [
+  "When Mac audio restarts, Mic Lift finds the microphones again, keeps them muted or on as you chose and restarts enhancement, without blaming another app.",
+]
+
+[[release]]
 version = "1.5.1"
 new = [
   "Mic Lift has a new app identifier, so it starts with fresh settings. Choose your source microphone, shortcut and ignored microphones again, and turn Open at Login back on. macOS asks for microphone access again.",

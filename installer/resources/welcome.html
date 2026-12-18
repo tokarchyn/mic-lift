@@ -7,22 +7,12 @@
     :root { color-scheme: light dark; }
     body { font: 13px -apple-system, sans-serif; line-height: 1.45; margin: 0; }
     p { margin: 0 0 10px; }
-    ul { margin: 0 0 12px; padding-left: 20px; }
-    li { margin-bottom: 5px; }
     .quiet { opacity: 0.65; }
 </style>
 </head>
 <body>
-<p><b>Mic Lift {{version}}</b> manages your Mac’s microphones and enhances the one you speak into.</p>
-<ul>
-    <li>Mute all microphones and keep them muted</li>
-    <li>Switch the Mac microphone in one click</li>
-    <li>Lift quiet speech with Smart boost</li>
-    <li>Cut rumble and tame loud peaks</li>
-    <li>Tune your sound by ear for each microphone</li>
-    <li>Use it in any app as <b>Mic Lift Enhanced</b></li>
-</ul>
-<p>The installer asks for your password and briefly restarts Mac audio.</p>
+<p><b>Mic Lift Enhanced</b> is the virtual microphone that carries your boosted voice from Mic Lift to calling apps.</p>
+<p>The installer asks for your password because Mic Lift Enhanced is an audio driver in a system folder, <code>/Library/Audio/Plug-Ins/HAL</code>. Then it restarts Mac audio so macOS sees the new microphone. All sound on the Mac pauses for a moment.</p>
 <p class="quiet">Free software under GPL-3.0 · github.com/tokarchyn/mic-lift</p>
 </body>
 </html>

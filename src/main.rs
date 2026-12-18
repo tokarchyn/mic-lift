@@ -1,8 +1,11 @@
 mod audio;
+mod canvas;
 mod devices;
+mod driver;
 mod dsp;
 mod help;
 mod icon;
+mod install;
 mod mute;
 mod panel;
 mod setup;
@@ -14,7 +17,9 @@ mod waveform;
 
 use audio::Pipe;
 use block2::RcBlock;
-use devices::{Microphone, Route};
+use devices::{Listener, Microphone, Route};
+use driver::{Driver, Progress};
+use install::Install;
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, autoreleasepool},
@@ -31,7 +36,7 @@ use panel::Panel;
 use setup::Setup;
 use shortcut::{Shortcut, Typed};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 use tray::Tray;
 use waveform::Waveform;
@@ -44,11 +49,15 @@ struct State {
     panel: OnceCell<Panel>,
     tray: OnceCell<Tray>,
     setup: OnceCell<Setup>,
+    install: OnceCell<Install>,
+    install_timer: RefCell<Option<Retained<NSTimer>>>,
     pipe: RefCell<Option<Pipe>>,
     requesting: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     ticker: RefCell<Option<Retained<NSTimer>>>,
-    watched: RefCell<HashSet<u32>>,
+    microphones_listener: RefCell<Option<Listener>>,
+    restart_listener: OnceCell<Listener>,
+    watched: RefCell<HashMap<u32, Listener>>,
     recording: Cell<bool>,
 }
 
@@ -65,20 +74,21 @@ define_class!(
         fn launched(&self, _: &NSNotification) {
             self.ivars().panel.get_or_init(|| Panel::new(self, source_key()));
             self.ivars().setup.get_or_init(|| Setup::new(self, self.panel().root()));
+            self.ivars().install.get_or_init(|| Install::new(self, self.panel().root()));
             self.ivars().tray.get_or_init(|| Tray::new(self));
             self.show_microphones();
+            self.watch_microphones();
             let app = self.retain();
-            devices::watch_microphones(move || {
-                app.show_microphones();
-                app.keep_mute();
-                app.resume();
-            });
+            let restart = devices::watch_restart(move || app.audio_restarted());
+            let _ = self.ivars().restart_listener.set(restart);
             self.keep_mute();
             self.timer(HOLD_INTERVAL, sel!(holdMute:), true);
             self.listen_for_shortcut();
             if enhancing() {
-                self.use_enhanced();
-                self.begin(true);
+                if driver::status() != Driver::Ready {
+                    remember_enhancing(false);
+                }
+                self.start_enhancement();
             } else {
                 self.status(ready_or_issue());
                 self.panel().show();
@@ -106,6 +116,9 @@ define_class!(
                 self.use_shortcut();
             }
             self.leave_setup();
+            if !self.install_page().is_waiting() {
+                self.leave_install();
+            }
         }
     }
 
@@ -213,9 +226,35 @@ define_class!(
                 self.halt("Stopped");
                 self.return_to_source();
             } else if !self.ivars().requesting.get() {
-                remember_enhancing(true);
-                self.use_enhanced();
-                self.begin(true);
+                self.start_enhancement();
+            }
+        }
+
+        #[unsafe(method(install:))]
+        fn install_now(&self, _: &AnyObject) {
+            if self.install_page().start() {
+                self.status("Installing Mic Lift Enhanced…");
+                self.stop_install_watch();
+                let timer = self.timer(1.0, sel!(installCheck:), true);
+                self.ivars().install_timer.replace(Some(timer));
+            }
+        }
+
+        #[unsafe(method(installCancel:))]
+        fn install_cancel(&self, _: &AnyObject) {
+            self.leave_install();
+            self.status(ready_or_issue());
+        }
+
+        #[unsafe(method(installCheck:))]
+        fn install_check(&self, _: &NSTimer) {
+            match self.install_page().check() {
+                Progress::Waiting => {}
+                Progress::Done => self.finish_install(),
+                Progress::Failed => {
+                    self.stop_install_watch();
+                    self.status(ready_or_issue());
+                }
             }
         }
 
@@ -380,7 +419,11 @@ fn locate_route() -> Result<Route, &'static str> {
 }
 
 fn ready_or_issue() -> &'static str {
-    locate_route().err().unwrap_or("Ready")
+    match driver::status() {
+        Driver::Missing => "Turn on Enhancement to install Mic Lift Enhanced.",
+        Driver::Outdated => "Turn on Enhancement to update Mic Lift Enhanced.",
+        Driver::Ready => locate_route().err().unwrap_or("Ready"),
+    }
 }
 
 fn permission() -> Permission {
@@ -423,11 +466,75 @@ impl App {
     fn setup(&self) -> &Setup {
         self.ivars().setup.get().unwrap()
     }
+    fn install_page(&self) -> &Install {
+        self.ivars().install.get().unwrap()
+    }
 
     fn leave_setup(&self) {
         self.setup().close();
         self.sync_ticker();
+        self.panel().show_home(!self.install_page().is_open());
+    }
+
+    fn start_enhancement(&self) {
+        if driver::status() != Driver::Ready {
+            self.status(ready_or_issue());
+            self.offer_install();
+            return;
+        }
+        remember_enhancing(true);
+        self.use_enhanced();
+        self.begin(true);
+    }
+
+    fn offer_install(&self) {
+        if !self.install_page().is_waiting() {
+            self.setup().close();
+            self.sync_ticker();
+            self.install_page().offer(driver::status());
+            self.panel().show_home(false);
+        }
+        self.panel().show();
+    }
+
+    fn stop_install_watch(&self) {
+        if let Some(timer) = self.ivars().install_timer.take() {
+            timer.invalidate();
+        }
+    }
+
+    fn leave_install(&self) {
+        self.stop_install_watch();
+        self.install_page().close();
         self.panel().show_home(true);
+    }
+
+    fn finish_install(&self) {
+        self.leave_install();
+        self.show_microphones();
+        self.start_enhancement();
+        self.panel().show();
+    }
+
+    fn watch_microphones(&self) {
+        let app = self.retain();
+        let listener = devices::watch_microphones(move || {
+            app.show_microphones();
+            app.keep_mute();
+            app.resume();
+        });
+        self.ivars().microphones_listener.replace(Some(listener));
+    }
+
+    fn audio_restarted(&self) {
+        self.ivars().watched.borrow_mut().clear();
+        self.watch_microphones();
+        mute::forget_devices();
+        self.ivars().pipe.take();
+        self.show_microphones();
+        self.keep_mute();
+        self.status(ready_or_issue());
+        self.resume();
     }
 
     fn repeating(&self, action: Sel) -> Retained<NSTimer> {
@@ -454,6 +561,7 @@ impl App {
     }
 
     fn show_microphones(&self) {
+        self.panel().show_enhancement(driver::installed());
         let microphones = devices::microphones();
         let current = devices::system_microphone();
         let (menu, popup) = (&self.tray().microphones, &self.panel().microphone);
@@ -561,11 +669,16 @@ impl App {
 
     fn keep_mute(&self) {
         mute::apply(mute::is_off());
-        for microphone in devices::microphones() {
-            if self.ivars().watched.borrow_mut().insert(microphone.id) {
-                let app = self.retain();
+        let microphones = devices::microphones();
+        {
+            let mut watched = self.ivars().watched.borrow_mut();
+            watched.retain(|id, _| microphones.iter().any(|microphone| microphone.id == *id));
+            for microphone in &microphones {
                 let id = microphone.id;
-                devices::watch_mute(id, move || app.hold_mute());
+                watched.entry(id).or_insert_with(|| {
+                    let app = self.retain();
+                    devices::watch_mute(id, move || app.hold_mute())
+                });
             }
         }
         self.show_switch();
@@ -733,6 +846,11 @@ impl App {
                 self.panel().show();
             }
         };
+        if driver::status() != Driver::Ready {
+            self.status(ready_or_issue());
+            show();
+            return;
+        }
         let route = match locate_route() {
             Ok(route) => route,
             Err(issue) => {
@@ -779,6 +897,20 @@ fn main() {
             .nth(1)
             .is_some_and(|arg| arg == "--check")
         {
+            match driver::status() {
+                Driver::Ready => {}
+                Driver::Missing => {
+                    println!("Mic Lift Enhanced: not installed.");
+                    std::process::exit(1);
+                }
+                Driver::Outdated => {
+                    println!(
+                        "Mic Lift Enhanced: older than version {}, which Mic Lift needs.",
+                        driver::bundled_version().unwrap_or_default()
+                    );
+                    std::process::exit(1);
+                }
+            }
             match locate_route() {
                 Ok(route) => println!(
                     "Mic Lift Enhanced: {} and audio formats ready.",

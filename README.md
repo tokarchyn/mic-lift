@@ -8,16 +8,20 @@ on the Mac from the menu bar or a shortcut.
 
 ## Install
 
-1. Download `Mic-Lift-<version>.pkg` from the
-   [latest release](https://github.com/tokarchyn/mic-lift/releases/latest)
-   and open it. Mic Lift needs a Mac with Apple silicon and macOS 14 or
-   later.
-2. Enter your password when macOS asks. The installer adds Mic Lift and
-   Mic Lift Enhanced, restarts Mac audio and opens Mic Lift. It needs your
-   password because Mic Lift Enhanced is an audio driver that goes in a
-   system folder, `/Library/Audio/Plug-Ins/HAL`, and macOS only sees a new
-   driver after Mac audio restarts. The restart cuts all sound on the Mac
-   for a moment.
+1. Download `Mic-Lift-<version>.dmg` from the
+   [latest release](https://github.com/tokarchyn/mic-lift/releases/latest),
+   open it and drag Mic Lift to Applications. Mic Lift needs a Mac with
+   Apple silicon and macOS 14 or later.
+2. Open Mic Lift. Muting and switching microphones work right away, with
+   no password.
+3. To boost your voice, turn on **Enhancement** in the window or the menu
+   bar. The first time, Mic Lift shows what it needs and opens an
+   installer for Mic Lift Enhanced. The installer asks for your password
+   because Mic Lift Enhanced is an audio driver that goes in a system
+   folder, `/Library/Audio/Plug-Ins/HAL`, and it restarts Mac audio
+   because macOS only sees a new driver after that. The restart cuts all
+   sound on the Mac for a moment. As soon as Mic Lift Enhanced is ready,
+   enhancement starts.
 
 ## Menu bar
 
@@ -112,6 +116,11 @@ elsewhere.
 Use **Enhancement** in the window or menu bar to turn voice processing on or off.
 The waveform shows recent output peaks. Compare the **Source microphone**
 and **Enhanced output** meters to see how much the levels change.
+Until Mic Lift Enhanced is installed, the window describes enhancement in
+place of the source microphone and voice controls, and turning it on
+offers to install Mic Lift Enhanced first. **Cancel** goes back without
+installing. If the installer closes before Mic Lift Enhanced is ready,
+the page says so and offers **Try Again**.
 Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
 source microphone into it. Turning it off, or quitting Mic Lift, switches
 the Mac microphone back to the source microphone, because Mic Lift Enhanced
@@ -128,7 +137,8 @@ click it and allow Mic Lift in System Settings.
 
 Mic Lift remembers whether enhancement was on. If it was on when Mic Lift
 quit, it starts again the next time Mic Lift opens and the controls stay
-hidden. If the source microphone or Mic Lift Enhanced is unavailable, the
+hidden. If Mic Lift Enhanced is missing or older than this Mic Lift needs,
+Mic Lift turns enhancement off and offers to install or update it. If the source microphone or Mic Lift Enhanced is unavailable, the
 window shows the issue. An error, such as the source disconnecting, doesn’t turn
 enhancement off. Mic Lift starts again when you connect a microphone or
 choose another source. Turn off **Enhancement** to keep it off next time.
@@ -148,6 +158,15 @@ Mic Lift Enhanced is a Core Audio driver in
 Both are stereo at 44.1 or 48 kHz. Without Mic Lift running, the
 microphone is silent.
 
+Mic Lift carries the Mic Lift Enhanced installer inside the app. When a
+new Mic Lift needs a newer Mic Lift Enhanced, turning on enhancement
+offers **Update…**, which runs the same installer. Updates that don’t
+change the driver never ask for your password.
+
+When Mac audio restarts, for example after Mic Lift Enhanced is installed,
+Mic Lift finds the microphones again, sets each one back to the Mute All
+switch’s state and restarts enhancement if it was on.
+
 If you used Mic Lift with BlackHole 2ch before, choose **Mic Lift Enhanced**
 in apps where you picked BlackHole 2ch. Mic Lift no longer uses BlackHole,
 so if nothing else needs it, uninstall it with:
@@ -158,13 +177,17 @@ sudo pkgutil --forget audio.existential.BlackHole2ch
 sudo killall coreaudiod
 ```
 
-To uninstall Mic Lift and its driver, quit Mic Lift and run:
+To uninstall Mic Lift, quit it and drag it from Applications to the
+Trash. To remove Mic Lift Enhanced too, run:
 
 ```sh
-sudo rm -rf "/Applications/Mic Lift.app" "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"
-sudo pkgutil --forget io.github.tokarchyn.miclift.pkg
+sudo rm -rf "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"
+sudo pkgutil --forget io.github.tokarchyn.miclift.enhanced.pkg
 sudo killall coreaudiod
 ```
+
+If you installed Mic Lift 1.5.1 or earlier, also run
+`sudo pkgutil --forget io.github.tokarchyn.miclift.pkg`.
 
 ## Tuning the voice
 

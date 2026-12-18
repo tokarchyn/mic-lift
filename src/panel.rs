@@ -6,7 +6,7 @@ use crate::{
     waveform::Waveform,
 };
 use objc2::{
-    MainThreadOnly,
+    MainThreadOnly, Message,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
     sel,
@@ -91,6 +91,8 @@ const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
 const SETTING_ROWS: [f64; 3] = [613., 660., 707.];
+const INTRO_ICON: f64 = 64.;
+const INTRO_WIDTH: f64 = 470.;
 
 fn home_y(height: f64, row: f64) -> f64 {
     ((HOME_HEIGHT - row) * (height - 40.) / (HOME_HEIGHT - 40.)).round()
@@ -196,6 +198,15 @@ impl Slider {
     }
 }
 
+/// Until Mic Lift Enhanced is installed, the Enhancement card keeps only its
+/// switch and describes enhancement in place of the meters and settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Always,
+    Enhancement,
+    Intro,
+}
+
 pub struct Panel {
     window: Retained<NSWindow>,
     root: Retained<NSView>,
@@ -231,6 +242,8 @@ pub struct Panel {
     readouts: RefCell<ReadoutClock>,
     settings: Cell<Settings>,
     source_uid: RefCell<Option<String>>,
+    sections: Vec<(Section, Retained<NSView>)>,
+    installed: Cell<bool>,
 }
 
 impl Panel {
@@ -314,20 +327,28 @@ impl Panel {
         // Keep native controls and type at their normal sizes. Only the vertical
         // spacing and waveform shrink on displays with less available height.
         let y = |row| home_y(height, row);
+        let sections = RefCell::new(Vec::new());
+        let section = Cell::new(Section::Always);
+        let record = |item: &NSView| sections.borrow_mut().push((section.get(), item.retain()));
         let add = |item: &NSView, x, row, w, h| {
             item.setFrame(rect(x, y(row) - h * 0.5, w, h));
             view.addSubview(item);
+            record(item);
+        };
+        let fill = |frame, color: &NSColor, radius| {
+            let fill = surface(&view, frame, color, radius);
+            record(&fill);
+            fill
         };
         let group = |top, bottom| {
-            surface(
-                &view,
+            fill(
                 rect(MARGIN, y(bottom), WIDTH - 2. * MARGIN, y(top) - y(bottom)),
                 &NSColor::colorWithSRGBRed_green_blue_alpha(44. / 255., 44. / 255., 47. / 255., 1.),
                 12.,
             );
         };
         let divider = |row| {
-            surface(&view, rect(LEFT, y(row), RIGHT - LEFT, 1.), &rule, 0.);
+            fill(rect(LEFT, y(row), RIGHT - LEFT, 1.), &rule, 0.);
         };
         let label = |text: &str, x, row, w, size: f64, bold| {
             let item = NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -507,6 +528,7 @@ impl Panel {
         group(394., 754.);
         heading("Enhancement", ns_string!("sparkles"), 420.);
         let enhancement = switch("Enhancement", 420., sel!(toggle:));
+        section.set(Section::Enhancement);
         action(
             ns_string!("Reset"),
             ns_string!("arrow.counterclockwise"),
@@ -537,8 +559,8 @@ impl Panel {
         let meter = |name, row, color: Retained<NSColor>| {
             label(name, LEFT, row, 132., 13., false);
             let track = rect(211., y(row) - 3., METER_WIDTH, 6.);
-            surface(&view, track, &NSColor::colorWithWhite_alpha(1., 0.12), 3.);
-            let bar = surface(&view, track, &color, 3.);
+            fill(track, &NSColor::colorWithWhite_alpha(1., 0.12), 3.);
+            let bar = fill(track, &color, 3.);
             let value = readout(readout_end, row, 80.);
             value.setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} peak"))));
             Meter {
@@ -569,12 +591,7 @@ impl Panel {
         let split = 416.;
         let gain_end = 395.;
         let processing_x = 438.;
-        surface(
-            &view,
-            rect(split, y(734.), 1., y(553.) - y(734.)),
-            &rule,
-            0.,
-        );
+        fill(rect(split, y(734.), 1., y(553.) - y(734.)), &rule, 0.);
         let mut help = Help::new(mtm);
         let mut setting_label = |topic: Topic, x, row, bold| {
             let width = if bold { 145. } else { 105. };
@@ -646,6 +663,28 @@ impl Panel {
             -12.,
             -1.,
         );
+
+        section.set(Section::Intro);
+        if let Some(image) = NSApplication::sharedApplication(mtm).applicationIconImage() {
+            let icon = NSImageView::imageViewWithImage(&image, mtm);
+            icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            let x = (WIDTH - INTRO_ICON) / 2.;
+            add(&icon, x, 530., INTRO_ICON, INTRO_ICON);
+        }
+        let body = WIDTH - 2. * MARGIN;
+        let intro_title = label("Enhance your voice", MARGIN, 588., body, 17., true);
+        intro_title.setAlignment(NSTextAlignment::Center);
+        let intro = NSTextField::wrappingLabelWithString(
+            ns_string!(
+                "Mic Lift lifts quiet speech, cuts rumble and tames loud peaks from the microphone you choose. Calling apps hear the result through Mic Lift Enhanced, a virtual microphone.\n\nTurn on Enhancement to set it up. Mic Lift installs Mic Lift Enhanced first, which asks for your password."
+            ),
+            mtm,
+        );
+        intro.setFont(Some(&NSFont::systemFontOfSize(13.)));
+        intro.setTextColor(Some(&secondary()));
+        intro.setAlignment(NSTextAlignment::Center);
+        intro.setPreferredMaxLayoutWidth(INTRO_WIDTH);
+        add(&intro, (WIDTH - INTRO_WIDTH) / 2., 648., INTRO_WIDTH, 84.);
         window.center();
         let panel = Self {
             window,
@@ -682,9 +721,11 @@ impl Panel {
             readouts: RefCell::default(),
             settings: Cell::default(),
             source_uid: RefCell::default(),
+            sections: sections.into_inner(),
+            installed: Cell::new(true),
         };
         panel.load(source_uid);
-        panel.clear();
+        panel.lay_out(true);
         panel
     }
 
@@ -718,6 +759,23 @@ impl Panel {
         }
         self.window.setFrame_display(frame, true);
         self.wave.clear_peaks();
+    }
+
+    pub fn show_enhancement(&self, installed: bool) {
+        if self.installed.replace(installed) != installed {
+            self.lay_out(installed);
+        }
+    }
+
+    fn lay_out(&self, installed: bool) {
+        for (section, view) in &self.sections {
+            match section {
+                Section::Always => {}
+                Section::Enhancement => view.setHidden(!installed),
+                Section::Intro => view.setHidden(installed),
+            }
+        }
+        self.clear();
     }
 
     pub fn use_tuned(&self, settings: Settings) {

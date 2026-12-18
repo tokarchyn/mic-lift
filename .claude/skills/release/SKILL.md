@@ -9,11 +9,11 @@ A release is a new entry at the top of `CHANGELOG.toml`, pushed to `main`:
 
 1. The build takes the app's version from the top entry, so nothing else needs a version change.
 2. Every push to `main` runs the **Release** workflow (`.github/workflows/release.yml`). Its first job runs `python3 .github/changelog.py plan` on Linux. When the top version has no `v<version>` tag yet, it releases.
-3. A second job on a GitHub macOS runner tests, builds `Mic-Lift-<version>.pkg`, signs the app, the Mic Lift Enhanced driver and the installer with Developer ID, and has Apple notarize the installer. Only then does it create the tag `v<version>` at the pushed commit and a release with the installer and notes from the entry. It takes about 10 minutes.
+3. A second job on a GitHub macOS runner tests, builds `Mic-Lift-<version>.dmg`, signs the app, the Mic Lift Enhanced driver, its installer and the disk image with Developer ID, and has Apple notarize the driver installer and the disk image. Only then does it create the tag `v<version>` at the pushed commit and a release with the disk image and notes from the entry. It takes about 15 minutes.
 
 The workflow needs six secrets in the `release` environment, listed in `docs/releasing.md` under **One-time setup**. If `gh secret list --env release` doesn't show all of them, tell the user before publishing.
 
-Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets the installer must be able to get the source. If `gh repo view --json visibility` says the repository is private, tell the user before publishing.
+Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets the app must be able to get the source. If `gh repo view --json visibility` says the repository is private, tell the user before publishing.
 
 The workflow runs only on `main`, and only jobs on `main` get the `release` environment's secrets. Never add a trigger for pull requests, `pull_request_target` or other branches to a workflow that uses those secrets.
 

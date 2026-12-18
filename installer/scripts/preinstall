@@ -1,2 +1,2 @@
 #!/bin/sh
-pkill -f "/Applications/Mic Lift.app/Contents/MacOS/MicLift" || true
+rm -rf "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"

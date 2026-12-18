@@ -24,7 +24,21 @@ identity, or `-` for an ad hoc signature. Without a certificate the build
 signs ad hoc, and macOS may ask for microphone access again after each build.
 
 The build also compiles the Mic Lift Enhanced driver from `driver/` into
-the app’s `Contents/PlugIns`.
+`build/driver` and wraps it in the installer
+`Contents/Resources/Mic Lift Enhanced.pkg` inside the app. Mic Lift opens
+that installer when someone turns on enhancement and the driver is
+missing or older than the app needs. `installer/Distribution.xml` sets its
+title, its welcome and closing pages from `installer/resources`, its logo,
+made from the app icon, and its limits: Apple silicon and macOS 14 or
+later. `installer/scripts` removes the old driver first and restarts Core
+Audio afterwards. With a Developer ID Installer certificate in the
+keychain, the build signs the installer.
+
+The driver’s `CFBundleVersion` in `driver/Info.plist` is a whole number.
+The build copies it into the app’s `Info.plist` as
+`MicLiftEnhancedVersion`, and Mic Lift asks people to update when the
+installed driver’s number is lower. Raise it only when the app needs the
+changed driver, because every raise asks each user for their password.
 
 The tests generate samples in memory to check gain, peak limiting, clock
 drift, stereo buffer layouts at 48 and 44.1 kHz, and sources at other
@@ -38,8 +52,9 @@ To check connected devices and formats without starting audio, run
 `./install.sh` builds Mic Lift, quits any running copy, installs it as
 `/Applications/Mic Lift.app` and opens it. Use this copy day to day.
 When the Mic Lift Enhanced driver is missing or changed, the script also
-asks for your password in a macOS dialog, installs the driver and restarts
-Core Audio. That briefly cuts all audio on the Mac.
+asks for your password in a macOS dialog and runs the app’s driver
+installer, which restarts Core Audio. That briefly cuts all audio on the
+Mac.
 
 ## Try changes with Mic Lift Dev
 
@@ -51,18 +66,18 @@ its output, then reopens the installed copy when you quit Mic Lift Dev or
 press Ctrl-C. Mic Lift Dev uses the installed Mic Lift Enhanced driver.
 Two running copies would both send audio to it, so only one runs at a time.
 
-## Build the installer
+## Build the disk image
 
-`./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/`.
-The installer adds the app and the driver, restarts Core Audio and opens
-Mic Lift. `installer/Distribution.xml` sets its title, its welcome and
-closing pages from `installer/resources`, its logo, made from the app icon,
-and its limits: Apple silicon and macOS 14 or later. `installer/scripts`
-holds the scripts that run during the install. With a Developer ID Installer certificate in the keychain, the
-script also signs the installer, has Apple notarize it with the `mic-lift`
-notarytool profile and staples the result. Otherwise the installer is
-unsigned. [Releasing](releasing.md#one-time-setup) explains how to set up
-the certificate and the profile.
+`./package.sh` builds `Mic-Lift-<version>.dmg` in `build/`, with the app
+and a link to Applications to drag it to. With Developer ID Application
+and Developer ID Installer certificates in the keychain, it runs
+`./build.sh release`, which has Apple notarize the driver installer and
+staples it before the app is signed, so it opens even offline. Then it
+signs the disk image and has Apple notarize and staple it too.
+`./notarize.sh` does both with the `mic-lift` notarytool profile.
+Otherwise the disk image and the driver installer are unsigned.
+[Releasing](releasing.md#one-time-setup) explains how to set up the
+certificates and the profile.
 
 ## Design references
 
