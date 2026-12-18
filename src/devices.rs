@@ -317,13 +317,13 @@ impl Route {
             property::<u32>(id, kAudioDevicePropertyDeviceIsAlive, GLOBAL) == Some(1)
         };
         if !alive(self.mic) || !alive(self.bus) {
-            return Err("Audio device disconnected. Check routing, then press Start.");
+            return Err("Audio device disconnected. Check routing, then restart Enhancement.");
         }
         if mono_or_stereo_input_rate(self.mic) != Some(self.mic_rate) {
-            return Err("Source microphone format changed. Press Start to continue.");
+            return Err("Source microphone format changed. Restart Enhancement to continue.");
         }
         if !stereo(self.bus, OUTPUT, self.rate) {
-            return Err("Mic Lift Enhanced format changed. Press Start to continue.");
+            return Err("Mic Lift Enhanced format changed. Restart Enhancement to continue.");
         }
         Ok(())
     }

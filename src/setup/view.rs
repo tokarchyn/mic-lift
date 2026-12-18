@@ -1,6 +1,6 @@
 use super::{App, Compared, Guide, Phase, State, Step};
 use crate::{
-    panel::{FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary, title_row},
+    panel::{FOOTER_HEIGHT, FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary, title_row},
     tune::{MAX_CHOICES, Tone, Variant},
     waveform::Waveform,
 };
@@ -780,6 +780,17 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(app: &App, root: &NSView) -> Self {
         let page = Canvas::new(app.mtm());
+        // Only the tuning flow has a footer.
+        page.surface(
+            rect(0., 0., WIDTH, FOOTER_HEIGHT),
+            &NSColor::colorWithSRGBRed_green_blue_alpha(41. / 255., 41. / 255., 44. / 255., 1.),
+            0.,
+        );
+        page.surface(
+            rect(0., FOOTER_HEIGHT, WIDTH, 1.),
+            &NSColor::colorWithWhite_alpha(1., 0.10),
+            0.,
+        );
         let recording = Recording::new(app);
         let comparison = Comparison::new(app, title_row(root));
         page.view.addSubview(&recording.view);

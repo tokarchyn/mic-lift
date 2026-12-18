@@ -452,8 +452,11 @@ impl App {
             }
             popup.selectItemAtIndex(0);
         }
-        self.panel().show_source(title.as_deref().unwrap_or("Source"));
+        self.panel().source.setToolTip(Some(&NSString::from_str(
+            title.as_deref().unwrap_or("Choose a source microphone"),
+        )));
         if self.panel().use_source(source_key()) {
+            self.panel().clear();
             self.apply();
             self.setup().restart(self.panel().settings());
             self.sync_ticker();
@@ -499,9 +502,9 @@ impl App {
                 .filter(|microphone| mute::is_ignored(microphone.id))
                 .collect();
             let title = match ignored.as_slice() {
-                [] => "Ignore: none".into(),
-                [one] => format!("Ignore: {}", one.title),
-                many => format!("Ignore: {} microphones", many.len()),
+                [] => "None".into(),
+                [one] => one.title.clone(),
+                many => format!("{} microphones", many.len()),
             };
             unsafe {
                 menu.insertItemWithTitle_action_keyEquivalent_atIndex(
@@ -536,8 +539,10 @@ impl App {
     }
 
     fn show_switch(&self) {
-        self.tray()
-            .show_switch(mute::is_off(), mute::caveat());
+        let off = mute::is_off();
+        let caveat = mute::caveat();
+        self.panel().show_mute(off, caveat.as_deref());
+        self.tray().show_switch(off, caveat);
     }
 
     fn listen_for_shortcut(&self) {

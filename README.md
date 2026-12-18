@@ -145,7 +145,7 @@ One-time setup, with a paid Apple Developer Program membership:
    For one microphone, use Merged mode.
 2. Open `Mic-Lift-<version>.pkg`, or run `./install.sh`. Enter your
    password when macOS asks. Mic Lift and Mic Lift Enhanced are installed
-   and Mic Lift opens. Click **Start** and allow microphone access.
+   and Mic Lift opens. Turn on **Enhancement** and allow microphone access.
    Mic Lift makes **Mic Lift Enhanced** the Mac microphone, so every app
    that follows the Mac’s default microphone hears the boosted voice.
    In apps where you chose a specific microphone, select **Mic Lift Enhanced**.
@@ -182,8 +182,8 @@ The exclamation mark takes the sparkle’s place while enhancement is on.
 
 ## Muting all microphones
 
-**Mute All Microphones** in the menu bar mutes every microphone macOS can
-mute, including Mic Lift Enhanced, and shows a checkmark. Choose it again to
+Turn on **Mute all microphones** in the window or menu bar to mute every
+microphone macOS can mute, including Mic Lift Enhanced. Turn it off to
 unmute them.
 Apps where you chose a specific microphone are muted too. Some devices,
 such as the Wireless GO RX, have no mute control. The menu lists them as
@@ -193,7 +193,7 @@ Mic Lift keeps every microphone in the same state when you connect one
 or switch the Mac microphone. If the Mac microphone is muted or unmuted
 somewhere else, Mic Lift follows it and updates the icon.
 
-**Ignored Microphones** in the menu bar and **Ignore** in the window list
+**Ignored microphones** in the window and menu bar lists
 every microphone. Click one to ignore it or stop ignoring it. Mic Lift
 never mutes or unmutes an ignored microphone and never warns about it,
 even when it is the Mac microphone. Ignore a microphone that can’t be
@@ -229,8 +229,9 @@ elsewhere.
 
 ## Enhancement
 
-Enhancement is a switch of its own: **Start** and **Stop** in the window,
-**Enhancement** in the menu bar, checked while it is on.
+Use **Enhancement** in the window or menu bar to turn voice processing on or off.
+The waveform shows recent output peaks. Compare the **Source microphone**
+and **Enhanced output** meters to see how much the levels change.
 Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
 source microphone into it. Turning it off, or quitting Mic Lift, switches
 the Mac microphone back to the source microphone, because Mic Lift Enhanced
@@ -247,7 +248,7 @@ quit, it starts again the next time Mic Lift opens and the controls stay
 hidden. If the source microphone or Mic Lift Enhanced is unavailable, the
 window shows the issue. An error, such as the source disconnecting, doesn’t turn
 enhancement off. Mic Lift starts again when you connect a microphone or
-choose another source. **Stop** keeps enhancement off next time.
+choose another source. Turn off **Enhancement** to keep it off next time.
 
 Leave enhancement on and turn on **Open at Login** to start boosting at login.
 

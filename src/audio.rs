@@ -273,7 +273,7 @@ impl Pipe {
 
     pub fn check(&mut self) -> Result<(), &'static str> {
         if self.shared.bad_stream.load(Relaxed) {
-            return Err("Audio format changed. Check routing, then press Start.");
+            return Err("Audio format changed. Check routing, then restart Enhancement.");
         }
         self.ticks = (self.ticks + 1) % 16;
         if self.ticks == 0 {
