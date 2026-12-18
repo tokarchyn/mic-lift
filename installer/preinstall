@@ -1,0 +1,2 @@
+#!/bin/sh
+pkill -f "/Applications/Mic Lift.app/Contents/MacOS/MicLift" || true

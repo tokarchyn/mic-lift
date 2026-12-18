@@ -72,7 +72,7 @@ define_class!(
             self.keep_mute();
             self.listen_for_shortcut();
             if enhancing() {
-                self.use_blackhole();
+                self.use_enhanced();
                 self.begin(true);
             } else {
                 self.status(ready_or_issue());
@@ -199,7 +199,7 @@ define_class!(
                 self.return_to_source();
             } else if !self.ivars().requesting.get() {
                 remember_enhancing(true);
-                self.use_blackhole();
+                self.use_enhanced();
                 self.begin(true);
             }
         }
@@ -589,11 +589,11 @@ impl App {
         self.panel().show_shortcut(&title);
     }
 
-    fn use_blackhole(&self) {
-        if let Some(bus) = devices::bus()
-            && devices::system_microphone() != Some(bus)
+    fn use_enhanced(&self) {
+        if let Some(enhanced) = devices::enhanced()
+            && devices::system_microphone() != Some(enhanced)
         {
-            let _ = devices::set_system_microphone(bus);
+            let _ = devices::set_system_microphone(enhanced);
         }
     }
 
@@ -607,9 +607,9 @@ impl App {
     }
 
     fn return_to_source(&self) {
-        let bus = devices::bus();
-        if bus.is_some()
-            && devices::system_microphone() == bus
+        let enhanced = devices::enhanced();
+        if enhanced.is_some()
+            && devices::system_microphone() == enhanced
             && let Some(source) = devices::source(chosen_source().as_deref())
         {
             let _ = devices::set_system_microphone(source);
@@ -695,7 +695,7 @@ impl App {
                 match Pipe::start(route, self.panel().settings()) {
                     Ok(pipe) => {
                         self.ivars().pipe.replace(Some(pipe));
-                        self.status(&format!("Live   ·   {rate} kHz   ·   BlackHole 2ch"));
+                        self.status(&format!("Live   ·   {rate} kHz   ·   Mic Lift Enhanced"));
                     }
                     Err(code) => {
                         self.status(&format!(
@@ -729,11 +729,11 @@ fn main() {
         {
             match locate_route() {
                 Ok(route) => println!(
-                    "BlackHole 2ch: {} and BlackHole audio formats ready.",
+                    "Mic Lift Enhanced: {} and audio formats ready.",
                     devices::title(route.mic).unwrap_or_default()
                 ),
                 Err(issue) => {
-                    println!("BlackHole 2ch: {issue}");
+                    println!("Mic Lift Enhanced: {issue}");
                     std::process::exit(1);
                 }
             }

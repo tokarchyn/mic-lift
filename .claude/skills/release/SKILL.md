@@ -8,11 +8,13 @@ description: Publish a new version of Mic Lift as a GitHub release with release 
 `./release.sh <version> <notes-file>` publishes a release from the committed `main`:
 
 1. Sets the version in `Info.plist` (and raises `CFBundleVersion` by one), `Cargo.toml`, `Cargo.lock`, and the `build/<version>/` paths and title in `README.md` and `AGENTS.md`, then commits only those files as "Release <version>". If `Info.plist` already has that version, it skips this step.
-2. Builds the release app with `./build.sh` from a clean export of `HEAD`, so uncommitted work never ships. The build cache lives in `build/release-target`.
-3. Zips the app to `build/releases/Mic-Lift-<version>.zip`.
-4. Tags `v<version>`, pushes `main` and the tag, and creates the GitHub release with the zip and the notes.
+2. Builds the release installer with `./package.sh` from a clean export of `HEAD`, so uncommitted work never ships. The build cache lives in `build/release-target`.
+3. Copies the installer to `build/releases/Mic-Lift-<version>.pkg`. It installs the app in `/Applications` and the Mic Lift Enhanced driver in `/Library/Audio/Plug-Ins/HAL`.
+4. Tags `v<version>`, pushes `main` and the tag, and creates the GitHub release with the installer and the notes.
 
-The build signs with the user's Apple Development certificate. The app isn't notarized, so macOS blocks its first launch after a download until the user allows it.
+The build signs the app and driver with the user's Apple Development certificate. The installer isn't signed or notarized, so macOS blocks it after a download until the user allows it.
+
+Mic Lift is GPL-3.0 because its driver comes from BlackHole. Everyone who gets the installer must be able to get the source. If `gh repo view --json visibility` says the repository is private, tell the user before publishing.
 
 ## Steps
 
@@ -36,9 +38,9 @@ The build signs with the user's Apple Development certificate. The app isn't not
    - …
 
    ## Install
-   1. Download `Mic-Lift-<version>.zip`, unzip it and move **Mic Lift** to Applications.
-   2. Mic Lift needs macOS 14 or later and [BlackHole 2ch](https://existential.audio/blackhole/).
-   3. The app isn't notarized, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+   1. Download `Mic-Lift-<version>.pkg` and open it. Mic Lift needs macOS 14 or later.
+   2. The installer isn't notarized, so macOS blocks it the first time. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+   3. Enter your password when asked. The installer adds Mic Lift and its **Mic Lift Enhanced** microphone, restarts Mac audio and opens Mic Lift.
    ```
 
    Leave out **Fixes** when there are none. Always keep **Install**.

@@ -10,6 +10,10 @@ use std::ptr::{self, NonNull};
 const SYSTEM: u32 = kAudioObjectSystemObject as u32;
 const GLOBAL: u32 = kAudioObjectPropertyScopeGlobal;
 const INPUT: u32 = kAudioObjectPropertyScopeInput;
+const OUTPUT: u32 = kAudioObjectPropertyScopeOutput;
+
+const ENHANCED_UID: &str = "MicLiftEnhanced_UID";
+const BUS_UID: &str = "MicLiftEnhanced_2_UID";
 
 fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -96,8 +100,29 @@ fn name(id: u32) -> Option<String> {
     Some(title(id)?.to_lowercase().replace('ø', "o"))
 }
 
-fn is_bus(id: u32) -> bool {
-    name(id).as_deref() == Some("blackhole 2ch")
+fn device_with_uid(uid: &str) -> Option<u32> {
+    let uid = NSString::from_str(uid);
+    let qualifier: *const NSString = &*uid;
+    let mut id = kAudioObjectUnknown;
+    let mut bytes = size_of::<u32>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM,
+            NonNull::from(&mut address(
+                kAudioHardwarePropertyTranslateUIDToDevice,
+                GLOBAL,
+            )),
+            size_of_val(&qualifier) as u32,
+            (&raw const qualifier).cast(),
+            NonNull::from(&mut bytes),
+            NonNull::from(&mut id).cast(),
+        )
+    };
+    (status == 0 && id != kAudioObjectUnknown).then_some(id)
+}
+
+fn is_enhanced(id: u32) -> bool {
+    uid(id).as_deref() == Some(ENHANCED_UID)
 }
 
 fn is_wireless_go(id: u32) -> bool {
@@ -128,20 +153,24 @@ pub fn microphones() -> Vec<Microphone> {
 
 pub fn sources() -> Vec<Microphone> {
     let mut list = microphones();
-    list.retain(|mic| !is_bus(mic.id));
+    list.retain(|mic| !is_enhanced(mic.id));
     list
 }
 
 pub fn source(chosen: Option<&str>) -> Option<u32> {
-    let mut ids = devices().into_iter().filter(|&id| !is_bus(id));
+    let mut ids = devices().into_iter().filter(|&id| !is_enhanced(id));
     match chosen {
         Some(chosen) => ids.find(|&id| uid(id).as_deref() == Some(chosen)),
         None => ids.find(|&id| is_wireless_go(id)),
     }
 }
 
-pub fn bus() -> Option<u32> {
-    devices().into_iter().find(|&id| is_bus(id))
+pub fn enhanced() -> Option<u32> {
+    device_with_uid(ENHANCED_UID)
+}
+
+fn bus() -> Option<u32> {
+    device_with_uid(BUS_UID)
 }
 
 pub fn system_microphone() -> Option<u32> {
@@ -247,10 +276,7 @@ pub fn speakers() -> Result<(u32, f64), &'static str> {
     let id = unsafe { property::<u32>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL) }
         .filter(|&id| id != kAudioObjectUnknown)
         .ok_or("Choose a sound output in System Settings to listen.")?;
-    if is_bus(id) {
-        return Err("Set Mac sound output to headphones or speakers to listen.");
-    }
-    float_format(id, kAudioObjectPropertyScopeOutput)
+    float_format(id, OUTPUT)
         .map(|f| (id, f.mSampleRate))
         .filter(|&(_, rate)| (8000.0..=192000.0).contains(&rate))
         .ok_or("Mic Lift can’t play through this sound output. Choose another in System Settings.")
@@ -270,10 +296,10 @@ impl Route {
         } else {
             "Choose a source microphone."
         })?;
-        let bus = bus().ok_or("BlackHole 2ch unavailable. Check installation and restart the Mac.")?;
+        let bus = bus().ok_or("Mic Lift Enhanced is missing. Reinstall Mic Lift.")?;
         let rate = unsafe { property::<f64>(bus, kAudioDevicePropertyNominalSampleRate, GLOBAL) }
             .filter(|&r| r == 48000.0 || r == 44100.0)
-            .ok_or("Set BlackHole 2ch to 48 or 44.1 kHz in Audio MIDI Setup.")?;
+            .ok_or("Mic Lift Enhanced isn’t set up right. Reinstall Mic Lift.")?;
         let mic_rate = mono_or_stereo_input_rate(mic)
             .ok_or("Set the source microphone to mono or stereo in Audio MIDI Setup.")?;
         let route = Self {
@@ -287,14 +313,6 @@ impl Route {
     }
 
     pub fn check(&self) -> Result<(), &'static str> {
-        for key in [
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioHardwarePropertyDefaultSystemOutputDevice,
-        ] {
-            if unsafe { property::<u32>(SYSTEM, key, GLOBAL) }.is_none_or(|id| id == self.bus) {
-                return Err("Set Mac sound output to headphones or speakers first.");
-            }
-        }
         let alive = |id| unsafe {
             property::<u32>(id, kAudioDevicePropertyDeviceIsAlive, GLOBAL) == Some(1)
         };
@@ -304,10 +322,8 @@ impl Route {
         if mono_or_stereo_input_rate(self.mic) != Some(self.mic_rate) {
             return Err("Source microphone format changed. Press Start to continue.");
         }
-        if !stereo(self.bus, INPUT, self.rate)
-            || !stereo(self.bus, kAudioObjectPropertyScopeOutput, self.rate)
-        {
-            return Err("Set BlackHole 2ch to stereo in Audio MIDI Setup.");
+        if !stereo(self.bus, OUTPUT, self.rate) {
+            return Err("Mic Lift Enhanced format changed. Press Start to continue.");
         }
         Ok(())
     }

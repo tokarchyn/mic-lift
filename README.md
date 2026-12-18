@@ -1,9 +1,10 @@
 # Mic Lift 1.4
 
 Mic Lift boosts a microphone you choose, a RØDE Wireless GO RX by default,
-and sends the same mono signal to both channels of BlackHole 2ch. Audio stays on the Mac.
-Guided tuning keeps temporary takes in memory. While enhancement is on, BlackHole 2ch is
-the Mac’s microphone. Mic Lift can also mute and unmute every microphone
+and sends the same mono signal to both channels of **Mic Lift Enhanced**, a
+virtual microphone that Mic Lift installs. Audio stays on the Mac.
+Guided tuning keeps temporary takes in memory. While enhancement is on,
+Mic Lift Enhanced is the Mac’s microphone. Mic Lift can also mute and unmute every microphone
 on the Mac from the menu bar or a shortcut.
 
 ## Build and test
@@ -28,6 +29,9 @@ drift, stereo buffer layouts at 48 and 44.1 kHz, and sources at other
 sample rates. They need no audio
 devices or microphone access.
 
+The build also compiles the Mic Lift Enhanced driver from `driver/` into
+the app’s `Contents/PlugIns`.
+
 To check connected devices and formats without starting audio, run
 `"build/1.4/Mic Lift.app/Contents/MacOS/MicLift" --check`.
 
@@ -35,30 +39,33 @@ To check connected devices and formats without starting audio, run
 
 `./install.sh` builds Mic Lift, quits any running copy, installs it as
 `/Applications/Mic Lift.app` and opens it. Use this copy day to day.
+When the Mic Lift Enhanced driver is missing or changed, the script also
+asks for your password in a macOS dialog, installs the driver and restarts
+Core Audio. That briefly cuts all audio on the Mac.
+
+`./package.sh` builds the installer `Mic-Lift-<version>.pkg` in `build/1.4/`,
+which `./release.sh` publishes. The installer adds the app and the driver,
+restarts Core Audio and opens Mic Lift.
 
 `./dev.sh` builds **Mic Lift Dev** into `build/dev` to try changes without
 touching the installed copy. It has its own bundle identifier, settings,
 login item and microphone permission, and shows **Dev** next to its menu
 bar icon. The script quits the installed copy, runs Mic Lift Dev and shows
 its output, then reopens the installed copy when you quit Mic Lift Dev or
-press Ctrl-C. Two running copies would both send audio to BlackHole, so
-only one runs at a time.
+press Ctrl-C. Mic Lift Dev uses the installed Mic Lift Enhanced driver.
+Two running copies would both send audio to it, so only one runs at a time.
 
 ## Use with Wireless GO (Gen 3)
 
-1. Install BlackHole 2ch separately and restart the Mac. Keep Mac sound
-   output on speakers or headphones. Other audio sent to BlackHole will
-   mix with the microphone.
-2. Connect the RX over USB and power on the receiver and transmitter.
-   For one microphone, use Merged mode. BlackHole 2ch supports 48 or
-   44.1 kHz in Mic Lift.
-3. Run `./install.sh`. It quits any earlier copy of Mic Lift, installs
-   `/Applications/Mic Lift.app` and opens it. Click **Start** and allow
-   microphone access.
-   Mic Lift makes **BlackHole 2ch** the Mac microphone, so every app
+1. Connect the RX over USB and power on the receiver and transmitter.
+   For one microphone, use Merged mode.
+2. Open `Mic-Lift-<version>.pkg`, or run `./install.sh`. Enter your
+   password when macOS asks. Mic Lift and Mic Lift Enhanced are installed
+   and Mic Lift opens. Click **Start** and allow microphone access.
+   Mic Lift makes **Mic Lift Enhanced** the Mac microphone, so every app
    that follows the Mac’s default microphone hears the boosted voice.
-   In apps where you chose a specific microphone, select **BlackHole 2ch**.
-4. Leave **Smart** on and start with **Max boost** at +15.6 dB.
+   In apps where you chose a specific microphone, select **Mic Lift Enhanced**.
+3. Leave **Smart** on and start with **Max boost** at +15.6 dB.
    During a pause, watch **Input RMS**. Set **Quiet floor** a few dB
    above that reading, then speak softly. Lower the floor if quiet words
    need more lift. Raise it if room noise gets boosted.
@@ -92,7 +99,7 @@ The exclamation mark takes the sparkle’s place while enhancement is on.
 ## Muting all microphones
 
 **Mute All Microphones** in the menu bar mutes every microphone macOS can
-mute, including BlackHole 2ch, and shows a checkmark. Choose it again to
+mute, including Mic Lift Enhanced, and shows a checkmark. Choose it again to
 unmute them.
 Apps where you chose a specific microphone are muted too. Some devices,
 such as the Wireless GO RX, have no mute control. The menu lists them as
@@ -121,8 +128,8 @@ them muted, it mutes them again the next time it opens.
 **Source microphone** in the window and **Source Microphone** in the menu
 bar choose the microphone Mic Lift listens to. Until you choose one,
 Mic Lift uses a connected Wireless GO RX. Any mono or stereo input works
-at its own sample rate. Stereo sources are mixed to mono. BlackHole 2ch
-is left out of the list because it carries Mic Lift’s own output.
+at its own sample rate. Stereo sources are mixed to mono. Mic Lift
+Enhanced is left out of the list because it carries Mic Lift’s own output.
 Switching while audio is live restarts it on the new source. Mic Lift
 remembers the choice. If that microphone is disconnected, it appears as
 **not connected** until you reconnect it or choose another.
@@ -140,9 +147,9 @@ elsewhere.
 
 Enhancement is a switch of its own: **Start** and **Stop** in the window,
 **Enhancement** in the menu bar, checked while it is on.
-Turning it on makes **BlackHole 2ch** the Mac microphone and boosts the
+Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
 source microphone into it. Turning it off, or quitting Mic Lift, switches
-the Mac microphone back to the source microphone, because BlackHole 2ch
+the Mac microphone back to the source microphone, because Mic Lift Enhanced
 is silent without Mic Lift. Muting and unmuting never switch microphones.
 
 ## Startup and saved state
@@ -153,17 +160,42 @@ click it and allow Mic Lift in System Settings.
 
 Mic Lift remembers whether enhancement was on. If it was on when Mic Lift
 quit, it starts again the next time Mic Lift opens and the controls stay
-hidden. If the source microphone or BlackHole is unavailable, the window
-shows the issue. An error, such as the source disconnecting, doesn’t turn
+hidden. If the source microphone or Mic Lift Enhanced is unavailable, the
+window shows the issue. An error, such as the source disconnecting, doesn’t turn
 enhancement off. Mic Lift starts again when you connect a microphone or
 choose another source. **Stop** keeps enhancement off next time.
 
 Leave enhancement on and turn on **Open at Login** to start boosting at login.
 
+## Mic Lift Enhanced
+
+Mic Lift Enhanced is a Core Audio driver in
+`/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver`. It adds two devices:
+
+- **Mic Lift Enhanced**, an input that calling apps use as a microphone.
+- **Mic Lift Enhanced Output**, a hidden output that only Mic Lift sends
+  audio to. It never appears in Sound settings, so other Mac sound can’t
+  reach the microphone.
+
+Both are stereo at 44.1 or 48 kHz. Without Mic Lift running, the
+microphone is silent.
+
+If you used Mic Lift with BlackHole 2ch before, choose **Mic Lift Enhanced**
+in apps where you picked BlackHole 2ch. Mic Lift no longer uses BlackHole,
+so you can uninstall it if nothing else needs it.
+
+To uninstall Mic Lift and its driver, quit Mic Lift and run:
+
+```sh
+sudo rm -rf "/Applications/Mic Lift.app" "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"
+sudo pkgutil --forget local.miclift.wirelessgo.pkg
+sudo killall coreaudiod
+```
+
 ## Tuning the voice
 
 Click **Tune your voice…** to find Smart settings for the selected microphone.
-If enhancement is running, your microphone still feeds BlackHole during setup.
+If enhancement is running, your microphone still feeds Mic Lift Enhanced during setup.
 
 1. **Record** a few seconds of room tone, then speak normally, quietly and
    loudly. Follow the prompts as the guide advances. Click a completed take
@@ -204,6 +236,14 @@ controls across launches.
 The Wireless GO receiver’s 3.5 mm output gain does not affect USB.
 If using transmitter GainAssist, compare Manual and Smart before adding
 more automatic processing.
+
+## License
+
+Mic Lift is free software under the GNU General Public License v3.0. See
+`LICENSE`. The driver is built from
+[BlackHole](https://github.com/ExistentialAudio/BlackHole) 0.7.1 by
+Existential Audio Inc., also GPL-3.0. `driver/README.md` lists the changes.
+Mic Lift Enhanced is not an official BlackHole build.
 
 ## Design references
 

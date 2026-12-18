@@ -25,6 +25,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Send your boosted Wireless GO microphone to BlackHole 2ch while Mic Lift is running. No audio is saved.</string>
+	<string>Send your boosted Wireless GO microphone to Mic Lift Enhanced while Mic Lift is running. No audio is saved.</string>
 </dict>
 </plist>

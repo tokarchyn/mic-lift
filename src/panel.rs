@@ -407,9 +407,9 @@ impl Panel {
         glyph(ns_string!("mic"), 68.);
         let input = meter("Source", 68.);
         glyph(ns_string!("waveform"), 100.);
-        let output = meter("BlackHole 2ch", 100.);
+        let output = meter("Mic Lift Enhanced", 100.);
         let hint = label(
-            "Choose BlackHole 2ch as the microphone in your calling app.",
+            "Choose Mic Lift Enhanced as the microphone in your calling app.",
             MARGIN,
             132.,
             WIDTH - 2. * MARGIN,
@@ -445,7 +445,7 @@ impl Panel {
             NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
         source.setAccessibilityLabel(Some(ns_string!("Source microphone")));
         source.setToolTip(Some(ns_string!(
-            "The microphone Mic Lift boosts and sends to BlackHole 2ch."
+            "The microphone Mic Lift boosts and sends to Mic Lift Enhanced."
         )));
         add(&source, CONTROL_X, 189., PICKER_WIDTH, 26.);
 

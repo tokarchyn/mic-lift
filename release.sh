@@ -45,15 +45,15 @@ trap 'rm -rf "$work"' EXIT
 git archive HEAD | tar -x -C "$work"
 mkdir -p build/release-target
 ln -s "$PWD/build/release-target" "$work/target"
-(cd "$work" && ./build.sh)
+(cd "$work" && ./package.sh)
 
 mkdir -p build/releases
-archive="build/releases/Mic-Lift-$version.zip"
-rm -f "$archive"
-ditto -c -k --sequesterRsrc --keepParent "$work/build/$version/Mic Lift.app" "$archive"
+package="build/releases/Mic-Lift-$version.pkg"
+rm -f "$package"
+cp "$work/build/$version/Mic-Lift-$version.pkg" "$package"
 
 git tag -a "$tag" -m "Mic Lift $version"
 git push --quiet origin main "$tag"
-gh release create "$tag" "$archive" --title "Mic Lift $version" --notes-file "$notes" --verify-tag ||
-    fail "$tag is pushed but the release wasn't created. Finish with: gh release create $tag $archive --title \"Mic Lift $version\" --notes-file $notes --verify-tag"
+gh release create "$tag" "$package" --title "Mic Lift $version" --notes-file "$notes" --verify-tag ||
+    fail "$tag is pushed but the release wasn't created. Finish with: gh release create $tag $package --title \"Mic Lift $version\" --notes-file $notes --verify-tag"
 echo "Released $(gh release view "$tag" --json url --jq .url)"

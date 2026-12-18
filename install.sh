@@ -21,5 +21,18 @@ if [ -n "$pids" ]; then
 fi
 rm -rf "$target"
 ditto "$build" "$target"
+
+cdhash() {
+    codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+}
+driver="Contents/PlugIns/Mic Lift Enhanced.driver"
+if [ "$(cdhash "$target/$driver")" != "$(cdhash "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver")" ]; then
+    echo "Installing the Mic Lift Enhanced microphone. Enter your password in the macOS dialog."
+    script=$(mktemp)
+    cp installer/install-driver "$script"
+    osascript -e "do shell script \"/bin/sh \" & quoted form of \"$script\" with prompt \"Mic Lift is installing the Mic Lift Enhanced microphone.\" with administrator privileges" >/dev/null ||
+        echo "Mic Lift Enhanced wasn't installed. Run ./install.sh again to retry."
+    rm -f "$script"
+fi
 open "$target"
 echo "Installed and opened $target"
