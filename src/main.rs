@@ -561,7 +561,6 @@ impl App {
     }
 
     fn show_microphones(&self) {
-        self.panel().show_enhancement(driver::installed());
         let microphones = devices::microphones();
         let current = devices::system_microphone();
         let (menu, popup) = (&self.tray().microphones, &self.panel().microphone);
@@ -847,6 +846,7 @@ impl App {
             }
         };
         if driver::status() != Driver::Ready {
+            remember_enhancing(false);
             self.status(ready_or_issue());
             show();
             return;
@@ -865,7 +865,7 @@ impl App {
                 match Pipe::start(route, self.panel().settings()) {
                     Ok(pipe) => {
                         self.ivars().pipe.replace(Some(pipe));
-                        self.status(&format!("Live   ·   {rate} kHz   ·   Mic Lift Enhanced"));
+                        self.status(&format!("Live · {rate} kHz"));
                     }
                     Err(code) => {
                         self.status(&format!(

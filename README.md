@@ -26,13 +26,14 @@ on the Mac from the menu bar or a shortcut.
 ## Menu bar
 
 Closing the window keeps Mic Lift running, including any live audio.
-Click the menu bar icon to show the window and see the current status.
-The rest of the menu has three sections:
+Choose **Show Application** in the menu bar to show the window. The rest
+of the menu has three sections:
 
 - **Mute All Microphones** and **Ignored Microphones**. Lines under the
   first item say which microphones aren’t in the state you chose and why,
   and which one Mic Lift last set back after another app changed it.
-- **Enhancement** and, while enhancement is on, **Source Microphone**.
+- **Enhancement** and, while enhancement is on, a line that says whether
+  it is live or what stops it, and **Source Microphone**.
 - **Mac Microphone**.
 
 **Mute All Microphones**, **Enhancement** and **Open at Login** keep their
@@ -116,11 +117,11 @@ elsewhere.
 Use **Enhancement** in the window or menu bar to turn voice processing on or off.
 The waveform shows recent output peaks. Compare the **Source microphone**
 and **Enhanced output** meters to see how much the levels change.
-Until Mic Lift Enhanced is installed, the window describes enhancement in
-place of the source microphone and voice controls, and turning it on
-offers to install Mic Lift Enhanced first. **Cancel** goes back without
-installing. If the installer closes before Mic Lift Enhanced is ready,
-the page says so and offers **Try Again**.
+If Mic Lift Enhanced isn’t installed, turning enhancement on opens a page
+that offers to install it first. **Cancel** goes back without installing.
+If the installer closes before Mic Lift Enhanced is ready, the page says
+so and offers **Try Again**. If Mic Lift Enhanced goes missing while
+enhancement is on, Mic Lift turns enhancement off.
 Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
 source microphone into it. Turning it off, or quitting Mic Lift, switches
 the Mac microphone back to the source microphone, because Mic Lift Enhanced

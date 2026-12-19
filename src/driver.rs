@@ -24,10 +24,6 @@ pub fn status() -> Driver {
     )
 }
 
-pub fn installed() -> bool {
-    devices::enhanced_present()
-}
-
 fn judge(present: bool, installed: Option<u32>, bundled: Option<u32>) -> Driver {
     let older_than_bundled =
         bundled.is_some_and(|bundled| installed.is_none_or(|installed| installed < bundled));

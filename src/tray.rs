@@ -62,8 +62,6 @@ impl Tray {
             Some(sel!(show:)),
             ns_string!("slider.horizontal.3"),
         );
-        let status = add(&name, None, ns_string!("waveform"));
-        status.setEnabled(false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let switch = add(
             "Mute All Microphones",
@@ -80,6 +78,9 @@ impl Tray {
         add("Ignored Microphones", None, ns_string!("eye.slash")).setSubmenu(Some(&ignored));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let toggle = add("Enhancement", Some(sel!(toggle:)), ns_string!("sparkle"));
+        let status = add("", None, ns_string!("waveform"));
+        status.setEnabled(false);
+        status.setHidden(true);
         let sources = NSMenu::new(mtm);
         let source = add("Source Microphone", None, ns_string!("waveform.and.mic"));
         source.setSubmenu(Some(&sources));
@@ -117,6 +118,15 @@ impl Tray {
 
     pub fn update(&self, message: &NSString, live: bool, on: bool, pending: bool) {
         self.status.setTitle(message);
+        self.status.setHidden(!on && !pending);
+        let image = if live {
+            ns_string!("waveform")
+        } else if pending {
+            ns_string!("hourglass")
+        } else {
+            ns_string!("exclamationmark.triangle")
+        };
+        self.status.setImage(symbol(image).as_deref());
         self.toggle.setState(on.into());
         self.toggle.setEnabled(!pending);
         self.source.setHidden(!on);
