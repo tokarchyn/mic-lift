@@ -22,6 +22,7 @@ The workflow runs only on `main`, and only jobs on `main` get the `release` envi
 1. **See what is being released.**
    - `git status --short` and `git log --oneline origin/main..HEAD`: the push publishes every commit on `main`, and only committed work. Name uncommitted changes and unpushed commits to the user. Other sessions may be working in this checkout.
    - `python3 .github/changelog.py plan`. If it says the top version isn't released yet, an entry is already waiting: review it with the user instead of adding another.
+   - `python3 .github/changelog.py notes unreleased` prints the changes collected in the `[unreleased]` table, if any. They are the start of the new entry.
    - The last release tag: `git fetch --tags origin`, then `git describe --tags --abbrev=0 --match 'v*'`. No tag means this is the first release.
    - Changes since then: `git log --oneline <tag>..HEAD`, or the whole log for the first release. Read the diffs of anything whose subject is unclear.
 2. **Propose a version** above the top entry and the last tag.
@@ -41,7 +42,7 @@ The workflow runs only on `main`, and only jobs on `main` get the `release` envi
    ]
    ```
 
-   Leave out `fixes` or `new` when it has nothing. Then run `python3 .github/changelog.py notes`. It checks the file and prints the release notes, which add a fixed **Install** section.
+   Leave out `fixes` or `new` when it has nothing. Move the changes from `[unreleased]` into the entry and remove that table. Then run `python3 .github/changelog.py notes`. It checks the file and prints the release notes, which add a fixed **Install** section.
 4. **Ask for approval in chat.** Show the version and the complete printed notes in a fenced `markdown` block. Ask the user to approve them or say what to change.
    - Never push the entry until the user approves both the version and the notes in their own message.
    - After any change, show the full version and notes again and wait for a new approval.

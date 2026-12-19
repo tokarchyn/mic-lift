@@ -15,6 +15,19 @@ fixes = ["A problem that no longer happens."]
 
 Either list can be left out, but not both.
 
+To collect changes before choosing a version, list them in an
+`[unreleased]` table at the top, with `new` and `fixes` but no version:
+
+```toml
+[unreleased]
+new = ["A change that ships with the next release."]
+```
+
+Pushes never release it, and the build keeps the version of the newest
+`[[release]]` entry. To release, move its lists into a new `[[release]]`
+entry with a version and remove the table.
+`python3 .github/changelog.py notes unreleased` prints its changes.
+
 `python3 .github/changelog.py plan` says whether a push to `main` would
 release, and `python3 .github/changelog.py notes` prints the release notes
 of the top entry. Both need Python 3.11 or later.
