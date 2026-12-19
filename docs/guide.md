@@ -96,7 +96,12 @@ elsewhere.
 ## Enhancement
 
 Use **Enhancement** in the window or menu bar to turn voice processing on or off.
-The waveform shows recent output peaks. Compare the **Source microphone**
+The top of the window shows your voice whenever microphones aren’t muted.
+Grey bars follow the Mac microphone, which is what apps hear, with its name
+under them. While enhancement is live, blue bars show your enhanced voice,
+with **Input RMS**, **Boost** and **Reduction** underneath. Mic Lift listens
+for this only while the window is on screen, and asks for microphone access
+the first time it needs it. Compare the **Source microphone**
 and **Enhanced output** meters to see how much the levels change.
 If Mic Lift Enhanced isn’t installed, turning enhancement on opens a page
 that offers to install it first. **Cancel** goes back without installing.
