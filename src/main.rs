@@ -18,7 +18,7 @@ mod uninstall;
 mod update;
 mod waveform;
 
-use audio::Pipe;
+use audio::{Monitor, Pipe};
 use block2::RcBlock;
 use devices::{Listener, Microphone, Route};
 use driver::{Driver, Progress};
@@ -60,6 +60,8 @@ struct State {
     uninstalled: Cell<bool>,
     pipe: RefCell<Option<Pipe>>,
     requesting: Cell<bool>,
+    monitor: RefCell<Option<Monitor>>,
+    asking: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     ticker: RefCell<Option<Retained<NSTimer>>>,
     microphones_listener: RefCell<Option<Listener>>,
@@ -115,6 +117,7 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn terminating(&self, _: &NSNotification) {
             self.ivars().pipe.take();
+            self.ivars().monitor.take();
             self.return_to_source();
             mute::release();
             if self.ivars().uninstalled.get() {
@@ -137,6 +140,9 @@ define_class!(
                 self.leave_uninstall();
             }
         }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn window_occlusion(&self, _: &NSNotification) { self.sync_monitor(); }
     }
 
     unsafe impl NSMenuDelegate for App {
@@ -308,7 +314,7 @@ define_class!(
         #[unsafe(method(configure:))]
         fn configure(&self, _: &AnyObject) {
             self.setup().open(self.panel().settings());
-            self.panel().show_home(false);
+            self.show_home(false);
         }
 
         #[unsafe(method(setupCancel:))]
@@ -396,6 +402,14 @@ define_class!(
             if self.ivars().requesting.get() && permission() != Permission::NotDetermined {
                 self.ivars().requesting.set(false);
                 self.begin(true);
+            }
+            if self.ivars().asking.get() && permission() != Permission::NotDetermined {
+                self.ivars().asking.set(false);
+                self.sync_monitor();
+            }
+            let peak = self.ivars().monitor.borrow().as_ref().map(Monitor::peak);
+            if let Some(peak) = peak {
+                self.panel().listen(peak);
             }
             let result = {
                 let mut pipe = self.ivars().pipe.borrow_mut();
@@ -487,6 +501,15 @@ fn request_permission() {
     };
 }
 
+fn listening_detail() -> String {
+    match permission() {
+        Permission::Authorized | Permission::NotDetermined => devices::system_microphone()
+            .and_then(devices::title)
+            .unwrap_or_else(|| "No microphone".into()),
+        _ => format!("Allow {} in Privacy & Security → Microphone to see your voice.", name()),
+    }
+}
+
 fn recording_source() -> Result<(u32, f64), String> {
     match permission() {
         Permission::Authorized => {}
@@ -524,7 +547,12 @@ impl App {
         self.setup().close();
         self.sync_ticker();
         let covered = self.install_page().is_open() || self.uninstall_page().is_open();
-        self.panel().show_home(!covered);
+        self.show_home(!covered);
+    }
+
+    fn show_home(&self, visible: bool) {
+        self.panel().show_home(visible);
+        self.sync_monitor();
     }
 
     fn start_enhancement(&self) {
@@ -544,7 +572,7 @@ impl App {
             self.sync_ticker();
             self.leave_uninstall();
             self.install_page().offer(driver::status());
-            self.panel().show_home(false);
+            self.show_home(false);
         }
         self.panel().show();
     }
@@ -558,7 +586,7 @@ impl App {
     fn leave_install(&self) {
         self.stop_install_watch();
         self.install_page().close();
-        self.panel().show_home(true);
+        self.show_home(true);
     }
 
     fn offer_uninstall(&self) {
@@ -568,7 +596,7 @@ impl App {
             self.stop_install_watch();
             self.install_page().close();
             self.uninstall_page().offer();
-            self.panel().show_home(false);
+            self.show_home(false);
         }
         self.panel().show();
     }
@@ -582,7 +610,7 @@ impl App {
     fn leave_uninstall(&self) {
         self.stop_uninstall_watch();
         self.uninstall_page().close();
-        self.panel().show_home(!self.install_page().is_open());
+        self.show_home(!self.install_page().is_open());
     }
 
     fn finish_uninstall(&self) {
@@ -626,6 +654,7 @@ impl App {
         self.watch_microphones();
         mute::forget_devices();
         self.ivars().pipe.take();
+        self.ivars().monitor.take();
         self.show_microphones();
         self.keep_mute();
         self.status(ready_or_issue());
@@ -704,6 +733,7 @@ impl App {
             self.setup().restart(self.panel().settings());
             self.sync_ticker();
         }
+        self.sync_monitor();
     }
 
     fn show_picker(
@@ -797,6 +827,38 @@ impl App {
         let caveat = (off && !warnings.is_empty()).then_some(warnings.as_str());
         self.panel().show_mute(off, caveat);
         self.tray().show_switch(off, report);
+        self.sync_monitor();
+    }
+
+    fn sync_monitor(&self) {
+        let mic = self.monitored_microphone();
+        let running = self.ivars().monitor.borrow().as_ref().map(|monitor| monitor.mic);
+        if running != mic {
+            let stopped = self.ivars().monitor.take().is_some();
+            let started = mic.and_then(|mic| Monitor::start(mic).ok());
+            if stopped && started.is_none() && self.ivars().pipe.borrow().is_none() {
+                self.panel().clear();
+            }
+            self.ivars().monitor.replace(started);
+        }
+        self.panel().show_listening(&listening_detail());
+        self.sync_refresh();
+    }
+
+    fn monitored_microphone(&self) -> Option<u32> {
+        if self.ivars().pipe.borrow().is_some() || mute::is_off() || !self.panel().is_watched() {
+            return None;
+        }
+        match permission() {
+            Permission::Authorized => devices::system_microphone(),
+            Permission::NotDetermined => {
+                if !self.ivars().asking.replace(true) {
+                    request_permission();
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn listen_for_shortcut(&self) {
@@ -907,25 +969,34 @@ impl App {
     fn apply(&self) {
         if let Some(pipe) = self.ivars().pipe.borrow().as_ref() {
             pipe.shared.settings.store(self.panel().settings());
-        } else {
+        } else if self.ivars().monitor.borrow().is_none() {
             self.panel().clear();
         }
     }
 
     fn status(&self, message: &str) {
+        self.sync_monitor();
         let live = self.ivars().pipe.borrow().is_some();
         let pending = self.ivars().requesting.get();
         let on = enhancing();
-        let mut timer = self.ivars().timer.borrow_mut();
-        if live || pending {
+        let text = NSString::from_str(message);
+        self.panel().set_status(&text, live, on, pending);
+        self.tray().update(&text, live, on, pending);
+    }
+
+    fn sync_refresh(&self) {
+        let state = self.ivars();
+        let busy = state.pipe.borrow().is_some()
+            || state.requesting.get()
+            || state.monitor.borrow().is_some()
+            || state.asking.get();
+        let mut timer = state.timer.borrow_mut();
+        if busy {
             // Continue checking the route while tracking a menu or dragging a slider.
             timer.get_or_insert_with(|| self.repeating(sel!(refresh:)));
         } else if let Some(timer) = timer.take() {
             timer.invalidate();
         }
-        let text = NSString::from_str(message);
-        self.panel().set_status(&text, live, on, pending);
-        self.tray().update(&text, live, on, pending);
     }
 
     fn halt(&self, message: &str) {

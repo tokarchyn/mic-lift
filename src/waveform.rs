@@ -16,6 +16,7 @@ const STRIDE: f64 = 3.0;
 pub struct Trace {
     heights: RefCell<Vec<f32>>,
     limited: RefCell<Vec<bool>>,
+    enhanced: RefCell<Vec<bool>>,
     played: Cell<Option<usize>>,
     selected: Cell<bool>,
     index: Cell<usize>,
@@ -132,19 +133,24 @@ impl Waveform {
 
     // Home reads one peak per meter tick. Keep only the visible history,
     // without copying audio samples or doing work in the audio callback.
-    pub fn push_peak(&self, db: f32) {
+    pub fn push_peak(&self, db: f32, enhanced: bool) {
         let trace = self.ivars();
+        let count = self.count();
         let mut heights = trace.heights.borrow_mut();
-        heights.resize(self.count(), 0.);
+        let mut flags = trace.enhanced.borrow_mut();
+        heights.resize(count, 0.);
+        flags.resize(count, false);
         heights.rotate_left(1);
+        flags.rotate_left(1);
         *heights.last_mut().unwrap() = ((db + 60.) / 60.).clamp(0., 1.).powf(1.55);
-        trace.selected.set(true);
+        *flags.last_mut().unwrap() = enhanced;
         self.setNeedsDisplay(true);
     }
 
     pub fn clear_peaks(&self) {
         self.ivars().heights.borrow_mut().clear();
-        self.push_peak(-120.);
+        self.ivars().enhanced.borrow_mut().clear();
+        self.push_peak(-120., false);
     }
 
     pub fn play(&self, progress: Option<f64>) {
@@ -160,22 +166,23 @@ impl Waveform {
         let played = trace.played.get();
         let middle = bounds.origin.y + bounds.size.height * 0.5;
         let (limited_color, played_color) = (NSColor::systemOrangeColor(), accent());
-        let idle_color = if trace.selected.get() {
-            accent().colorWithAlphaComponent(0.8)
-        } else {
-            NSColor::colorWithWhite_alpha(1., 0.63)
-        };
+        let highlighted = accent().colorWithAlphaComponent(0.8);
+        let plain = NSColor::colorWithWhite_alpha(1., 0.63);
         let playhead = NSColor::whiteColor();
         let limited = trace.limited.borrow();
+        let enhanced = trace.enhanced.borrow();
+        let flagged = |flags: &[bool], i| flags.get(i).copied().unwrap_or(false);
         for (i, &height) in trace.heights.borrow().iter().enumerate() {
             let color = if played == Some(i) {
                 &playhead
-            } else if limited.get(i).copied().unwrap_or(false) {
+            } else if flagged(&limited, i) {
                 &limited_color
             } else if played.is_some_and(|p| i < p) {
                 &played_color
+            } else if trace.selected.get() || flagged(&enhanced, i) {
+                &highlighted
             } else {
-                &idle_color
+                &plain
             };
             color.set();
             let bar = if played == Some(i) {

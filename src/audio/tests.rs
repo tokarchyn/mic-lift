@@ -343,3 +343,18 @@ fn source_rates_resample_to_output_rate() {
         assert!((output.shared.levels().output - db(0.5)).abs() < 0.05);
     }
 }
+
+#[test]
+fn tap_keeps_the_loudest_sample_of_any_channel_layout_until_read() {
+    let peak = Arc::<Peak>::default();
+    let mut tap = Tap(peak.clone());
+    let mut four = [0.1, -0.5, 0.2, f32::NAN, 0.0, 0.3, -0.05, 0.4];
+    let mut plane = [0.25; 4];
+    unsafe { tap.process(&[buffer(&mut four, 4), buffer(&mut plane, 1)]).unwrap() };
+    let mut quiet = [0.01; 2];
+    unsafe { tap.process(&[buffer(&mut quiet, 2)]).unwrap() };
+    assert!((peak.take() - db(0.5)).abs() < 1e-4);
+    assert_eq!(peak.take(), db(0.));
+    let mut odd = [0.9; 3];
+    assert!(unsafe { tap.process(&[buffer(&mut odd, 2)]) }.is_none());
+}

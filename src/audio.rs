@@ -1,6 +1,6 @@
 use crate::{
     devices::Route,
-    dsp::Settings,
+    dsp::{Settings, db},
     stream::{self, Input, Output, Shared},
 };
 use rtrb::Consumer;
@@ -12,7 +12,7 @@ use std::{
     slice,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -113,6 +113,40 @@ impl Callback for Output {
             }
             _ => return None,
         }
+        Some(())
+    }
+}
+
+#[derive(Default)]
+struct Peak {
+    loudest: AtomicU32,
+    bad_stream: AtomicBool,
+}
+
+impl Peak {
+    fn take(&self) -> f32 {
+        db(f32::from_bits(self.loudest.swap(0, Relaxed)))
+    }
+}
+
+struct Tap(Arc<Peak>);
+
+impl Callback for Tap {
+    const INPUT: bool = true;
+    fn bad_stream(&self) -> &AtomicBool {
+        &self.0.bad_stream
+    }
+    unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
+        let mut loudest = 0f32;
+        for b in buffers {
+            if b.mNumberChannels == 0 || b.mData.is_null() {
+                continue;
+            }
+            let n = frames(b, b.mNumberChannels)? * b.mNumberChannels as usize;
+            let samples = unsafe { slice::from_raw_parts(b.mData.cast::<f32>(), n) };
+            loudest = samples.iter().fold(loudest, |peak, x| peak.max(x.abs()));
+        }
+        self.0.loudest.fetch_max(loudest.to_bits(), Relaxed);
         Some(())
     }
 }
@@ -329,6 +363,27 @@ impl Recorder {
         let samples = [first, second].concat();
         chunk.commit_all();
         Ok(samples)
+    }
+}
+
+pub struct Monitor {
+    _input: Registration<Tap>,
+    peak: Arc<Peak>,
+    pub mic: u32,
+}
+
+impl Monitor {
+    pub fn start(mic: u32) -> Result<Self, i32> {
+        let peak = Arc::<Peak>::default();
+        Ok(Self {
+            _input: Registration::start(mic, Tap(peak.clone()))?,
+            peak,
+            mic,
+        })
+    }
+
+    pub fn peak(&self) -> f32 {
+        self.peak.take()
     }
 }
 

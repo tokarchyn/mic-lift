@@ -210,6 +210,7 @@ pub struct Panel {
     wave: Retained<Waveform>,
     warning: Label,
     live: Cell<bool>,
+    listening: RefCell<String>,
     pub source: Retained<NSPopUpButton>,
     pub microphone: Retained<NSPopUpButton>,
     shortcut: Retained<NSButton>,
@@ -417,7 +418,7 @@ impl Panel {
         };
 
         let status = label(
-            "Enhancement is off",
+            "Your microphone is on",
             MARGIN,
             80.,
             WIDTH - 2. * MARGIN,
@@ -661,6 +662,7 @@ impl Panel {
             wave,
             warning,
             live: Cell::new(false),
+            listening: RefCell::default(),
             source,
             microphone,
             shortcut,
@@ -702,6 +704,13 @@ impl Panel {
 
     pub fn root(&self) -> &NSView {
         &self.root
+    }
+
+    pub fn is_watched(&self) -> bool {
+        self.window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible)
+            && !self.home.isHidden()
     }
 
     pub fn show_home(&self, visible: bool) {
@@ -902,7 +911,7 @@ impl Panel {
         } else if self.enhancement.state() == 1 {
             "Enhancement is unavailable"
         } else {
-            "Enhancement is off"
+            "Your microphone is on"
         };
         self.status.setStringValue(&NSString::from_str(heading));
     }
@@ -912,15 +921,27 @@ impl Panel {
         self.enhancement.setEnabled(!pending);
         self.enhancement.setState(on.into());
         self.update_heading();
-        self.status.setToolTip(Some(message));
-        let detail = match message.to_string().as_str() {
-            "Ready" | "Stopped" => {
-                ns_string!("Turn on Enhancement to send your voice to Mic Lift Enhanced.")
-            }
-            _ => message,
-        };
+        self.status.setToolTip(on.then_some(message));
+        if on {
+            self.show_hint(message);
+        } else {
+            self.show_hint(&NSString::from_str(&self.listening.borrow()));
+        }
+    }
+
+    pub fn show_listening(&self, detail: &str) {
+        if *self.listening.borrow() == detail {
+            return;
+        }
+        self.listening.replace(detail.into());
+        if self.enhancement.state() == 0 {
+            self.show_hint(&NSString::from_str(detail));
+        }
+    }
+
+    fn show_hint(&self, detail: &NSString) {
         self.hint.setStringValue(detail);
-        self.hint.setToolTip(Some(message));
+        self.hint.setToolTip(Some(detail));
         let mut frame = self.hint.frame();
         let center = frame.origin.y + frame.size.height / 2.;
         frame.size.height = self.hint.fittingSize().height.min(34.);
@@ -928,12 +949,18 @@ impl Panel {
         self.hint.setFrame(frame);
     }
 
+    pub fn listen(&self, peak: f32) {
+        if self.is_watched() && !self.wave.isHidden() {
+            self.wave.push_peak(peak, false);
+        }
+    }
+
     pub fn update(&self, levels: Levels) {
-        if !self.window.isVisible() || self.window.isMiniaturized() || self.home.isHidden() {
+        if !self.is_watched() {
             return;
         }
         if !self.wave.isHidden() {
-            self.wave.push_peak(levels.output);
+            self.wave.push_peak(levels.output, true);
         }
         self.input.update_bar(levels.input);
         self.output.update_bar(levels.output);
