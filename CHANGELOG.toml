@@ -1,9 +1,10 @@
-[unreleased]
+[[release]]
+version = "1.7"
 new = [
   "Uninstall Mic Lift… in the menu bar removes Mic Lift, Mic Lift Enhanced, your settings, Open at Login and microphone access after you enter your password. It turns muted microphones back on and switches the Mac microphone back to your source microphone first.",
   "The Enhancement card shows its meters and settings even before Mic Lift Enhanced is installed. Turning on Enhancement opens a setup page that explains Mic Lift Enhanced and lists what happens next.",
   "The menu bar shows whether enhancement is live, or what stops it, right under Enhancement, and only while it is on.",
-  "When a newer Mic Lift is out, Download Mic Lift with its version appears in the menu bar above Quit and opens the release page. Mic Lift asks GitHub for the newest release every 6 hours.",
+  "When a newer Mic Lift is out, the menu bar shows Download Mic Lift with the new version above Quit, marked with a blue arrow. Choose it to open the release page. Mic Lift asks GitHub for the newest release every 6 hours, the only time it goes online.",
 ]
 fixes = [
   "If Mic Lift Enhanced is removed while enhancement is on, Mic Lift turns enhancement off instead of leaving it on with nothing to send to.",
