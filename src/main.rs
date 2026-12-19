@@ -15,6 +15,7 @@ mod stream;
 mod tray;
 mod tune;
 mod uninstall;
+mod update;
 mod waveform;
 
 use audio::Pipe;
@@ -83,6 +84,9 @@ define_class!(
             self.ivars().install.get_or_init(|| Install::new(self, self.panel().root()));
             self.ivars().uninstall.get_or_init(|| Uninstall::new(self, self.panel().root()));
             self.ivars().tray.get_or_init(|| Tray::new(self));
+            self.show_update();
+            self.check_for_update();
+            self.timer(update::DUE_CHECK_SECONDS, sel!(updateDue:), true);
             self.show_microphones();
             self.watch_microphones();
             let app = self.retain();
@@ -166,6 +170,12 @@ define_class!(
 
         #[unsafe(method(holdMute:))]
         fn hold_mute_now(&self, _: &NSTimer) { self.hold_mute(); }
+
+        #[unsafe(method(updateDue:))]
+        fn update_due(&self, _: &NSTimer) { self.check_for_update(); }
+
+        #[unsafe(method(downloadUpdate:))]
+        fn download_update(&self, _: &AnyObject) { update::open_release_page(); }
 
         #[unsafe(method(ignore:))]
         fn ignore(&self, item: &NSMenuItem) {
@@ -588,6 +598,17 @@ impl App {
         self.show_microphones();
         self.start_enhancement();
         self.panel().show();
+    }
+
+    fn show_update(&self) {
+        self.tray().show_update(update::available().as_deref());
+    }
+
+    fn check_for_update(&self) {
+        if update::is_due() {
+            let app = self.retain();
+            update::check(move || app.show_update());
+        }
     }
 
     fn watch_microphones(&self) {

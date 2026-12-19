@@ -6,7 +6,10 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::*;
-use objc2_foundation::{NSString, ns_string};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSMutableAttributedString, NSPoint, NSRange, NSRect, NSString,
+    ns_string,
+};
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 use std::cell::{Cell, RefCell};
 
@@ -23,6 +26,7 @@ pub struct Tray {
     pub microphones: Retained<NSMenu>,
     pub ignored: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
+    update: Retained<NSMenuItem>,
     message: RefCell<String>,
     live: Cell<bool>,
     off: Cell<bool>,
@@ -31,6 +35,44 @@ pub struct Tray {
 
 fn symbol(name: &NSString) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None)
+}
+
+fn new_version_badge(font: &NSFont) -> Option<Retained<NSAttributedString>> {
+    let size =
+        NSImageSymbolConfiguration::configurationWithPointSize_weight(font.pointSize(), unsafe {
+            NSFontWeightRegular
+        });
+    let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(
+        &NSArray::from_retained_slice(&[NSColor::whiteColor(), NSColor::systemBlueColor()]),
+    );
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        ns_string!("arrow.up.circle.fill"),
+        Some(ns_string!("New version")),
+    )?
+    .imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(&palette))?;
+    let attachment = NSTextAttachment::new();
+    let image_size = image.size();
+    let centered_on_capitals = (font.capHeight() - image_size.height) / 2.;
+    attachment.setBounds(NSRect::new(
+        NSPoint::new(0., centered_on_capitals),
+        image_size,
+    ));
+    attachment.setImage(Some(&image));
+    Some(NSAttributedString::attributedStringWithAttachment(
+        &attachment,
+    ))
+}
+
+fn with_new_version_badge(title: &str) -> Retained<NSAttributedString> {
+    let font = NSFont::menuFontOfSize(0.);
+    let text = NSMutableAttributedString::from_nsstring(&NSString::from_str(&format!("{title} ")));
+    if let Some(badge) = new_version_badge(&font) {
+        text.appendAttributedString(&badge);
+    }
+    unsafe {
+        text.addAttribute_value_range(NSFontAttributeName, &font, NSRange::new(0, text.length()))
+    };
+    text.into_super()
 }
 
 impl Tray {
@@ -94,6 +136,12 @@ impl Tray {
             Some(sel!(uninstall:)),
             ns_string!("trash"),
         );
+        let update = add(
+            "",
+            Some(sel!(downloadUpdate:)),
+            ns_string!("arrow.down.circle"),
+        );
+        update.setHidden(true);
         add(
             &format!("Quit {name}"),
             Some(sel!(quit:)),
@@ -114,6 +162,7 @@ impl Tray {
             microphones,
             ignored,
             login,
+            update,
             message: RefCell::default(),
             live: Cell::new(false),
             off: Cell::new(false),
@@ -216,6 +265,16 @@ impl Tray {
             "{state}\n{}",
             self.message.borrow()
         ))));
+    }
+
+    pub fn show_update(&self, version: Option<&str>) {
+        if let Some(version) = version {
+            let title = format!("Download Mic Lift {version}…");
+            self.update.setTitle(&NSString::from_str(&title));
+            self.update
+                .setAttributedTitle(Some(&with_new_version_badge(&title)));
+        }
+        self.update.setHidden(version.is_none());
     }
 
     pub fn refresh_preferences(&self) {

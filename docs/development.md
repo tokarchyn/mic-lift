@@ -66,6 +66,18 @@ its output, then reopens the installed copy when you quit Mic Lift Dev or
 press Ctrl-C. Mic Lift Dev uses the installed Mic Lift Enhanced driver.
 Two running copies would both send audio to it, so only one runs at a time.
 
+Mic Lift Dev doesn’t check for updates. To try the update item, have it
+check as if it were an older version. It checks when it opens if 6 hours
+have passed since its last check, so delete `UpdateCheckedAt` to check
+again sooner:
+
+```sh
+defaults write io.github.tokarchyn.miclift.dev CheckUpdatesAsVersion 1.0
+defaults delete io.github.tokarchyn.miclift.dev UpdateCheckedAt
+```
+
+Delete `CheckUpdatesAsVersion` to turn the checks off again.
+
 ## Build the disk image
 
 `./package.sh` builds `Mic-Lift-<version>.dmg` in `build/`, with the app

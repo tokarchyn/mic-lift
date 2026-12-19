@@ -23,6 +23,21 @@ on the Mac from the menu bar or a shortcut.
    sound on the Mac for a moment. As soon as Mic Lift Enhanced is ready,
    enhancement starts.
 
+## Updates
+
+Every 6 hours, Mic Lift asks GitHub for the newest
+[release](https://github.com/tokarchyn/mic-lift/releases). When it is
+newer than the running copy, **Download Mic Lift <version>…**, marked
+with a blue arrow, appears in the menu bar above **Quit Mic Lift**.
+Choose it to open the release page,
+which lists what changed and has the disk image. Quit Mic Lift, open the
+disk image and drag Mic Lift to Applications to replace the old copy.
+
+This check is the only time Mic Lift connects to the internet. GitHub sees
+what any web request shows, such as your IP address, and nothing about
+your microphones or settings. If the check fails, for example while the
+Mac is offline, Mic Lift tries again within the hour.
+
 ## Menu bar
 
 Closing the window keeps Mic Lift running, including any live audio.
@@ -35,7 +50,8 @@ of the menu has four sections:
 - **Enhancement** and, while enhancement is on, a line that says whether
   it is live or what stops it, and **Source Microphone**.
 - **Mac Microphone**.
-- **Open at Login**, **Uninstall Mic Lift…** and **Quit Mic Lift**.
+- **Open at Login**, **Uninstall Mic Lift…**, **Download Mic Lift
+  <version>…** while a newer version is out, and **Quit Mic Lift**.
 
 **Mute All Microphones**, **Enhancement** and **Open at Login** keep their
 names and show a checkmark while they are on. Choose one to turn it on or off.
