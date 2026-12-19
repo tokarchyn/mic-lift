@@ -43,12 +43,12 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/mute.png" width="100%" alt="The Mic Lift menu with Mute All Microphones checked and the menu bar icon showing a slash">
+      <img src="docs/images/mute.png" width="100%" alt="The Mute all microphones card with its switch on and the ⌥⌘M shortcut">
       <h3>Mute every microphone at once</h3>
       One shortcut mutes every microphone the Mac can mute, in every app. If an app or Siri turns one back on, Mic Lift mutes it again right away. The menu bar icon always shows whether you’re live.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/microphones.png" width="100%" alt="The Mac Microphone submenu listing the connected microphones">
+      <img src="docs/images/microphones.png" width="100%" alt="The Mac microphone card set to Wireless GO RX">
       <h3>Switch microphones in a click</h3>
       Pick the Mac’s microphone from the menu bar instead of System Settings. Every app that uses it follows along.
     </td>
