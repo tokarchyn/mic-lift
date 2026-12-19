@@ -27,7 +27,7 @@ on the Mac from the menu bar or a shortcut.
 
 Closing the window keeps Mic Lift running, including any live audio.
 Choose **Show Application** in the menu bar to show the window. The rest
-of the menu has three sections:
+of the menu has four sections:
 
 - **Mute All Microphones** and **Ignored Microphones**. Lines under the
   first item say which microphones aren’t in the state you chose and why,
@@ -35,6 +35,7 @@ of the menu has three sections:
 - **Enhancement** and, while enhancement is on, a line that says whether
   it is live or what stops it, and **Source Microphone**.
 - **Mac Microphone**.
+- **Open at Login**, **Uninstall Mic Lift…** and **Quit Mic Lift**.
 
 **Mute All Microphones**, **Enhancement** and **Open at Login** keep their
 names and show a checkmark while they are on. Choose one to turn it on or off.
@@ -178,8 +179,18 @@ sudo pkgutil --forget audio.existential.BlackHole2ch
 sudo killall coreaudiod
 ```
 
-To uninstall Mic Lift, quit it and drag it from Applications to the
-Trash. To remove Mic Lift Enhanced too, run:
+## Uninstalling
+
+Choose **Uninstall Mic Lift…** in the menu bar. A page in the window says
+what will be removed. Click **Uninstall…** and enter your password. Mic
+Lift then turns muted microphones back on, switches the Mac microphone
+back to the source microphone, removes Mic Lift Enhanced, your settings,
+Open at Login and microphone access, moves itself to the Trash and quits.
+Mac audio restarts a few seconds later. If you cancel the password
+prompt, nothing is removed.
+
+If you already dragged Mic Lift to the Trash, remove Mic Lift Enhanced
+with:
 
 ```sh
 sudo rm -rf "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver"

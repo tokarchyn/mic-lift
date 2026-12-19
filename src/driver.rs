@@ -4,8 +4,7 @@ use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSMutableDictionary, NSString, NSURL, ns_string};
 use std::time::{Duration, Instant};
 
-const INSTALLED_INFO: &str =
-    "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver/Contents/Info.plist";
+pub const INSTALLED: &str = "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver";
 const INSTALLER_START: Duration = Duration::from_secs(15);
 const AUDIO_RESTART: Duration = Duration::from_secs(10);
 
@@ -43,7 +42,7 @@ fn version(text: &NSString) -> Option<u32> {
 fn installed_version() -> Option<u32> {
     let info = unsafe {
         NSMutableDictionary::<NSString, AnyObject>::dictionaryWithContentsOfFile(
-            &NSString::from_str(INSTALLED_INFO),
+            &NSString::from_str(&format!("{INSTALLED}/Contents/Info.plist")),
         )
     }?;
     let text = info.objectForKey(ns_string!("CFBundleVersion"))?;

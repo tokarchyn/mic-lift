@@ -90,6 +90,11 @@ impl Tray {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login = add("Open at Login", Some(sel!(login:)), ns_string!("power"));
         add(
+            &format!("Uninstall {name}…"),
+            Some(sel!(uninstall:)),
+            ns_string!("trash"),
+        );
+        add(
             &format!("Quit {name}"),
             Some(sel!(quit:)),
             ns_string!("xmark.circle"),

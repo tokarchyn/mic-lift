@@ -7,12 +7,14 @@ mod help;
 mod icon;
 mod install;
 mod mute;
+mod page;
 mod panel;
 mod setup;
 mod shortcut;
 mod stream;
 mod tray;
 mod tune;
+mod uninstall;
 mod waveform;
 
 use audio::Pipe;
@@ -39,6 +41,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 use tray::Tray;
+use uninstall::Uninstall;
 use waveform::Waveform;
 
 const HOLD_INTERVAL: f64 = 2.0;
@@ -51,6 +54,9 @@ struct State {
     setup: OnceCell<Setup>,
     install: OnceCell<Install>,
     install_timer: RefCell<Option<Retained<NSTimer>>>,
+    uninstall: OnceCell<Uninstall>,
+    uninstall_timer: RefCell<Option<Retained<NSTimer>>>,
+    uninstalled: Cell<bool>,
     pipe: RefCell<Option<Pipe>>,
     requesting: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
@@ -75,6 +81,7 @@ define_class!(
             self.ivars().panel.get_or_init(|| Panel::new(self, source_key()));
             self.ivars().setup.get_or_init(|| Setup::new(self, self.panel().root()));
             self.ivars().install.get_or_init(|| Install::new(self, self.panel().root()));
+            self.ivars().uninstall.get_or_init(|| Uninstall::new(self, self.panel().root()));
             self.ivars().tray.get_or_init(|| Tray::new(self));
             self.show_microphones();
             self.watch_microphones();
@@ -106,6 +113,9 @@ define_class!(
             self.ivars().pipe.take();
             self.return_to_source();
             mute::release();
+            if self.ivars().uninstalled.get() {
+                uninstall::forget_settings();
+            }
         }
     }
 
@@ -118,6 +128,9 @@ define_class!(
             self.leave_setup();
             if !self.install_page().is_waiting() {
                 self.leave_install();
+            }
+            if !self.uninstall_page().is_waiting() {
+                self.leave_uninstall();
             }
         }
     }
@@ -244,6 +257,30 @@ define_class!(
         fn install_cancel(&self, _: &AnyObject) {
             self.leave_install();
             self.status(ready_or_issue());
+        }
+
+        #[unsafe(method(uninstall:))]
+        fn uninstall(&self, _: &AnyObject) { self.offer_uninstall(); }
+
+        #[unsafe(method(uninstallNow:))]
+        fn uninstall_now(&self, _: &AnyObject) {
+            if self.uninstall_page().start() {
+                self.stop_uninstall_watch();
+                let timer = self.timer(0.25, sel!(uninstallCheck:), true);
+                self.ivars().uninstall_timer.replace(Some(timer));
+            }
+        }
+
+        #[unsafe(method(uninstallCancel:))]
+        fn uninstall_cancel(&self, _: &AnyObject) { self.leave_uninstall(); }
+
+        #[unsafe(method(uninstallCheck:))]
+        fn uninstall_check(&self, _: &NSTimer) {
+            match self.uninstall_page().check() {
+                Progress::Waiting => {}
+                Progress::Done => self.finish_uninstall(),
+                Progress::Failed => self.stop_uninstall_watch(),
+            }
         }
 
         #[unsafe(method(installCheck:))]
@@ -469,11 +506,15 @@ impl App {
     fn install_page(&self) -> &Install {
         self.ivars().install.get().unwrap()
     }
+    fn uninstall_page(&self) -> &Uninstall {
+        self.ivars().uninstall.get().unwrap()
+    }
 
     fn leave_setup(&self) {
         self.setup().close();
         self.sync_ticker();
-        self.panel().show_home(!self.install_page().is_open());
+        let covered = self.install_page().is_open() || self.uninstall_page().is_open();
+        self.panel().show_home(!covered);
     }
 
     fn start_enhancement(&self) {
@@ -488,9 +529,10 @@ impl App {
     }
 
     fn offer_install(&self) {
-        if !self.install_page().is_waiting() {
+        if !self.install_page().is_waiting() && !self.uninstall_page().is_waiting() {
             self.setup().close();
             self.sync_ticker();
+            self.leave_uninstall();
             self.install_page().offer(driver::status());
             self.panel().show_home(false);
         }
@@ -507,6 +549,38 @@ impl App {
         self.stop_install_watch();
         self.install_page().close();
         self.panel().show_home(true);
+    }
+
+    fn offer_uninstall(&self) {
+        if !self.uninstall_page().is_waiting() {
+            self.setup().close();
+            self.sync_ticker();
+            self.stop_install_watch();
+            self.install_page().close();
+            self.uninstall_page().offer();
+            self.panel().show_home(false);
+        }
+        self.panel().show();
+    }
+
+    fn stop_uninstall_watch(&self) {
+        if let Some(timer) = self.ivars().uninstall_timer.take() {
+            timer.invalidate();
+        }
+    }
+
+    fn leave_uninstall(&self) {
+        self.stop_uninstall_watch();
+        self.uninstall_page().close();
+        self.panel().show_home(!self.install_page().is_open());
+    }
+
+    fn finish_uninstall(&self) {
+        self.stop_uninstall_watch();
+        self.ivars().uninstalled.set(true);
+        uninstall::remove_login_item();
+        uninstall::move_to_trash();
+        NSApplication::sharedApplication(self.mtm()).terminate(None);
     }
 
     fn finish_install(&self) {
