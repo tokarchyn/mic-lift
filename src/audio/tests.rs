@@ -33,6 +33,79 @@ fn sample_switch_keeps_time_and_stops_at_section_end() {
     assert!(state.finished.load(Relaxed));
 }
 
+fn booth(clip: &[f32], settings: Settings, output_rate: f64) -> (Booth, Arc<Rehearsal>) {
+    let state = Arc::<Rehearsal>::default();
+    state.settings.store(settings);
+    let clip = Arc::new(clip.to_vec());
+    (Booth::new(state.clone(), clip, 48000., output_rate, 0), state)
+}
+
+#[test]
+fn preview_sounds_like_the_live_settings_on_every_channel() {
+    let clip: Vec<f32> = (0..9600).map(|i| 0.05 * (0.04 * i as f32).sin()).collect();
+    let settings = Settings::default();
+    let expected = crate::tune::render(&clip, 48000., settings, 2400).samples;
+    let (mut booth, state) = booth(&clip, settings, 48000.);
+    let mut heard = vec![];
+    while !state.finished.load(Relaxed) {
+        let (mut stereo, mut mono) = ([0.; 512], [0.; 256]);
+        unsafe {
+            booth
+                .process(&[buffer(&mut stereo, 2), buffer(&mut mono, 1)])
+                .unwrap()
+        };
+        for (pair, &one) in stereo.chunks(2).zip(&mono) {
+            assert_eq!(pair, [one, one]);
+        }
+        heard.extend(mono);
+    }
+    assert_eq!(heard[1..=clip.len()], expected);
+    assert_eq!(state.position.load(Relaxed), clip.len());
+}
+
+#[test]
+fn preview_without_enhancement_leaves_the_voice_untouched() {
+    let clip: Vec<f32> = (0..4800).map(|i| 0.9 * (0.04 * i as f32).sin()).collect();
+    let (mut booth, _) = booth(&clip, Settings::UNTOUCHED, 48000.);
+    let mut heard = vec![0.; clip.len() + LOOK + 1];
+    unsafe { booth.process(&[buffer(&mut heard, 1)]).unwrap() };
+    for (heard, spoken) in heard[LOOK + 1..].iter().zip(&clip) {
+        assert!((heard - spoken).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn preview_follows_the_settings_while_it_plays() {
+    let clip: Vec<f32> = (0..96000).map(|i| 0.01 * (0.04 * i as f32).sin()).collect();
+    let manual = |boost_tenths| Settings {
+        smart: false,
+        boost_tenths,
+        ..Settings::default()
+    };
+    let (mut booth, state) = booth(&clip, manual(0), 48000.);
+    let mut loudest = || {
+        let mut out = vec![0.; 24000];
+        unsafe { booth.process(&[buffer(&mut out, 1)]).unwrap() };
+        out[12000..].iter().fold(0f32, |peak, x| peak.max(x.abs()))
+    };
+    assert!((db(loudest()) + 40.).abs() < 0.1);
+    state.settings.store(manual(200));
+    assert!((db(loudest()) + 20.).abs() < 0.1);
+}
+
+#[test]
+fn preview_keeps_its_speed_at_any_output_rate() {
+    for rate in [16000., 24000., 44100., 48000., 96000.] {
+        let (mut booth, state) = booth(&[0.1; 48000], Settings::default(), rate);
+        let mut blocks = 0.;
+        while !state.finished.load(Relaxed) {
+            unsafe { booth.process(&[buffer(&mut [0.; 256], 1)]).unwrap() };
+            blocks += 1.;
+        }
+        assert!((blocks * 256. / rate - 1.).abs() < 0.03);
+    }
+}
+
 #[test]
 fn switching_to_manual_resets_large_boost_only_once() {
     for (boost, expected) in [(240, 240), (241, 156), (600, 156)] {

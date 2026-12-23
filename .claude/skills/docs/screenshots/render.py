@@ -21,6 +21,7 @@ fn main() {
         let panel = app.ivars().panel.get_or_init(|| Panel::new(&app, None));
         let setup = app.ivars().setup.get_or_init(|| Setup::new(&app, panel.root()));
         panel.demo_home();
+        panel.hear.demo();
         panel.snapshot("window");
         setup.demo(panel);
         panel.snapshot("tune");
@@ -169,6 +170,25 @@ SETUP = r'''impl Setup {
 mod tests {'''
 
 
+HEAR = r'''impl Hear {
+    pub fn demo(&self) {
+        let voices = std::env::var("RENDER_VOICE").unwrap();
+        let voice: Vec<f32> = std::fs::read(format!("{voices}/normal.aiff")).unwrap()[4096..]
+            .chunks_exact(2)
+            .map(|p| i16::from_be_bytes([p[0], p[1]]) as f32 / 32768. * 0.055)
+            .collect();
+        let mut s = self.state.borrow_mut();
+        s.clip = Arc::new(tune::resample(&voice, 22050., RATE));
+        s.measure();
+        drop(s);
+        self.render();
+    }
+}
+
+#[cfg(test)]
+mod tests {'''
+
+
 def replace_once(path, old, new):
     text = path.read_text()
     if text.count(old) != 1:
@@ -197,6 +217,7 @@ def patch(app):
     replace_once(panel, "    pub fn is_watched(&self) -> bool {\n        self.window", "    pub fn is_watched(&self) -> bool {\n        true || self.window")
     replace_once(panel, "#[cfg(test)]\nmod tests {", PANEL)
     replace_once(app / "src/setup.rs", "#[cfg(test)]\nmod tests {", SETUP)
+    replace_once(app / "src/hear.rs", "#[cfg(test)]\nmod tests {", HEAR)
 
 
 def window(source, out):
@@ -220,7 +241,7 @@ def rounded(image, radius, border=None):
     return image
 
 
-def last_card(image):
+def enhancement_card(image):
     rgb = image.convert("RGB")
     runs, start = [], None
     for y in range(70, rgb.height):
@@ -230,7 +251,7 @@ def last_card(image):
         elif not inside and start is not None:
             runs.append((start, y - 1))
             start = None
-    top, bottom = runs[-1]
+    top, bottom = runs[-2]
     row = (top + bottom) // 2
     xs = [x for x in range(rgb.width) if rgb.getpixel((x, row))[0] >= 30]
     return xs[0], top, xs[-1], bottom
@@ -252,7 +273,7 @@ def main():
     home = Image.open(raw / "window.tiff")
     window(home, out / "window.png")
     window(Image.open(raw / "tune.tiff"), out / "tune.png")
-    x0, y0, x1, y1 = last_card(home)
+    x0, y0, x1, y1 = enhancement_card(home)
     rounded(home.crop((x0 - 12, y0 - 12, x1 + 13, y1 + 13)), 30).save(out / "enhancement.png", optimize=True)
     for name in ["window", "enhancement", "tune"]:
         size = Image.open(out / f"{name}.png").size

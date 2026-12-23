@@ -20,6 +20,17 @@ pub fn symbol(name: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
 }
 
+pub fn set_icon(button: &NSButton, name: &str) {
+    let gap = match name {
+        "chevron.left" | "arrow.right" => "",
+        "play.fill" => "\u{2002}",
+        _ => " ",
+    };
+    let title = button.title().to_string();
+    button.setTitle(&NSString::from_str(&format!("{gap}{}", title.trim_start())));
+    button.setImage(symbol(name).as_deref());
+}
+
 pub fn primary_style(button: &NSButton) {
     button.setBordered(false);
     button.setImagePosition(NSCellImagePosition::ImageLeft);

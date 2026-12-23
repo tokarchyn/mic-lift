@@ -29,6 +29,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub const UNTOUCHED: Self = Self {
+        smart: false,
+        low_cut: false,
+        boost_tenths: 0,
+        floor: -55,
+        goal: -18,
+        peak: 0,
+    };
+
     pub fn boost(self) -> f32 {
         self.boost_tenths as f32 / 10.0
     }

@@ -1,6 +1,8 @@
 use crate::{
     App,
+    canvas::set_icon,
     dsp::Settings,
+    hear::{Controls, Hear, STATUS_HEIGHT},
     help::{Help, Topic},
     stream::Levels,
     waveform::Waveform,
@@ -86,11 +88,13 @@ pub const HEIGHT: f64 = 624.;
 pub const MARGIN: f64 = 28.;
 pub const FOOTER_HEIGHT: f64 = 72.;
 pub const FOOTER_ROW: f64 = HEIGHT - FOOTER_HEIGHT / 2.;
-const HOME_HEIGHT: f64 = 778.;
+const HOME_HEIGHT: f64 = 828.;
 const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
 const SETTING_ROWS: [f64; 3] = [613., 660., 707.];
+const ENHANCEMENT_END: f64 = 742.;
+const HEAR_CARD: [f64; 3] = [754., 780., 806.];
 
 fn home_y(height: f64, row: f64) -> f64 {
     ((HOME_HEIGHT - row) * (height - 40.) / (HOME_HEIGHT - 40.)).round()
@@ -236,6 +240,7 @@ pub struct Panel {
     readouts: RefCell<ReadoutClock>,
     settings: Cell<Settings>,
     source_uid: RefCell<Option<String>>,
+    pub hear: Hear,
 }
 
 impl Panel {
@@ -400,20 +405,17 @@ impl Panel {
             add(&item, RIGHT + 3. - width, row, width, 26.);
             item
         };
-        let action = |name: &NSString, symbol: &NSString, x, width, selector, color: &NSColor| {
+        let action = |name: &NSString, symbol, x, row, width, selector, color: &NSColor| {
             let button = unsafe {
                 NSButton::buttonWithTitle_target_action(name, Some(app), Some(selector), mtm)
             };
             button.setBordered(false);
-            button.setImage(
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None)
-                    .as_deref(),
-            );
             button.setImagePosition(NSCellImagePosition::ImageLeft);
             button.setImageHugsTitle(true);
             button.setContentTintColor(Some(color));
             button.setFont(Some(&NSFont::systemFontOfSize(12.)));
-            add(&button, x, 420., width, 28.);
+            set_icon(&button, symbol);
+            add(&button, x, row, width, 28.);
             button
         };
 
@@ -432,7 +434,7 @@ impl Panel {
                 MARGIN + 6.,
                 y(171.),
                 WIDTH - 2. * MARGIN - 12.,
-                y(105.) - y(171.),
+                y(103.) - y(171.),
             ),
             usize::MAX,
         );
@@ -509,13 +511,14 @@ impl Panel {
             "Sets the default microphone for apps on this Mac."
         )));
 
-        group(394., 754.);
+        group(394., ENHANCEMENT_END);
         heading("Enhancement", ns_string!("sparkles"), 420.);
         let enhancement = switch("Enhancement", 420., sel!(toggle:));
         action(
             ns_string!("Reset"),
-            ns_string!("arrow.counterclockwise"),
+            "arrow.counterclockwise",
             361.,
+            420.,
             66.,
             sel!(reset:),
             &secondary(),
@@ -523,8 +526,9 @@ impl Panel {
         .setToolTip(Some(ns_string!("Restore default audio settings")));
         action(
             ns_string!("Tune your voice…"),
-            ns_string!("wand.and.stars"),
+            "wand.and.stars",
             438.,
+            420.,
             145.,
             sel!(configure:),
             &accent(),
@@ -576,7 +580,7 @@ impl Panel {
         let processing_x = 438.;
         surface(
             &view,
-            rect(split, y(734.), 1., y(553.) - y(734.)),
+            rect(split, y(726.), 1., y(553.) - y(726.)),
             &rule,
             0.,
         );
@@ -651,6 +655,51 @@ impl Panel {
             -12.,
             -1.,
         );
+
+        let [hear_top, hear_row, hear_end] = HEAR_CARD;
+        group(hear_top, hear_end);
+        heading("Hear yourself", ns_string!("headphones"), hear_row);
+        let record = action(
+            ns_string!("Record"),
+            "record.circle",
+            RIGHT - 71.,
+            hear_row,
+            78.,
+            sel!(hearRecord:),
+            &accent(),
+        );
+        record.setToolTip(Some(ns_string!(
+            "Say something and pause. Mic Lift plays it back the way apps hear you."
+        )));
+        let play = action(
+            ns_string!("Play"),
+            "play.fill",
+            RIGHT - 141.,
+            hear_row,
+            62.,
+            sel!(hearPlay:),
+            &secondary(),
+        );
+        play.setToolTip(Some(ns_string!(
+            "Play it again. Change Enhancement or its settings while it plays to hear the difference."
+        )));
+        let trace = Waveform::new(
+            mtm,
+            rect(LEFT + 112., y(hear_row) - 14., 288., 28.),
+            usize::MAX,
+        );
+        view.addSubview(&trace);
+        let note = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
+        note.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        note.setMaximumNumberOfLines(2);
+        note.setPreferredMaxLayoutWidth(284.);
+        add(&note, LEFT + 112., hear_row, 288., STATUS_HEIGHT);
+        let hear = Hear::new(Controls {
+            record,
+            play,
+            status: note,
+            wave: trace,
+        });
         window.center();
         let panel = Self {
             window,
@@ -688,6 +737,7 @@ impl Panel {
             readouts: RefCell::default(),
             settings: Cell::default(),
             source_uid: RefCell::default(),
+            hear,
         };
         panel.load(source_uid);
         panel.clear();
@@ -871,7 +921,13 @@ impl Panel {
             secondary()
         };
         self.gain_label.setTextColor(Some(&color));
+        self.sync_hear();
         self.save();
+    }
+
+    fn sync_hear(&self) {
+        let enhanced = self.enhancement.state() == 1;
+        self.hear.apply(enhanced.then(|| self.settings()));
     }
 
     pub fn clear(&self) {
@@ -920,6 +976,7 @@ impl Panel {
         self.live.set(live);
         self.enhancement.setEnabled(!pending);
         self.enhancement.setState(on.into());
+        self.sync_hear();
         self.update_heading();
         self.status.setToolTip(on.then_some(message));
         if on {
@@ -998,14 +1055,17 @@ mod tests {
         for height in [HEIGHT, 700., HOME_HEIGHT] {
             let y = |row| home_y(height, row);
             assert!(height - y(80.) >= 55.);
-            assert!(y(105.) - y(171.) >= 50.);
+            assert!(y(103.) - y(171.) >= 50.);
             assert!(y(219.) - y(271.) >= 36.);
             assert!(y(446.) - y(489.) >= 32.);
             let [first, second, third] = SETTING_ROWS;
             assert!(y(567.) - y(first) >= 34.);
             assert!(y(first) - y(second) >= 34.);
             assert!(y(second) - y(third) >= 34.);
-            assert!(y(third) - y(754.) >= 34.);
+            assert!(y(third) - y(ENHANCEMENT_END) >= 25.);
+            let [top, row, end] = HEAR_CARD;
+            assert!(y(ENHANCEMENT_END) - y(top) >= 8.);
+            assert!(y(top) - y(row) >= 19. && y(row) - y(end) >= 19.);
         }
     }
 

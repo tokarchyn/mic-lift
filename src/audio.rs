@@ -1,8 +1,9 @@
 use crate::{
     devices::Route,
-    dsp::{Settings, db},
+    dsp::{LOOK, Processor, Settings, db},
     stream::{self, Input, Output, Shared},
 };
+use crossbeam_utils::atomic::AtomicCell;
 use rtrb::Consumer;
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
@@ -207,6 +208,95 @@ impl Callback for Speaker {
     }
 }
 
+#[derive(Default)]
+struct Rehearsal {
+    settings: AtomicCell<Settings>,
+    position: AtomicUsize,
+    finished: AtomicBool,
+    bad_stream: AtomicBool,
+}
+
+struct Booth {
+    state: Arc<Rehearsal>,
+    clip: Arc<Vec<f32>>,
+    processor: Processor,
+    position: usize,
+    step: f64,
+    phase: f64,
+    last: f32,
+    next: f32,
+}
+
+impl Booth {
+    fn new(
+        state: Arc<Rehearsal>,
+        clip: Arc<Vec<f32>>,
+        rate: f64,
+        output_rate: f64,
+        position: usize,
+    ) -> Self {
+        let processor = Processor::new(rate, state.settings.load());
+        state.position.store(position, Relaxed);
+        Self {
+            state,
+            clip,
+            processor,
+            position,
+            step: rate / output_rate,
+            phase: 1.,
+            last: 0.,
+            next: 0.,
+        }
+    }
+
+    fn sample(&mut self) -> f32 {
+        while self.phase >= 1. {
+            self.phase -= 1.;
+            self.last = self.next;
+            let x = self.clip.get(self.position).copied().unwrap_or(0.);
+            self.next = self.processor.process(x);
+            self.position += 1;
+        }
+        let y = self.last + (self.next - self.last) * self.phase as f32;
+        self.phase += self.step;
+        y
+    }
+}
+
+impl Callback for Booth {
+    const INPUT: bool = false;
+    fn bad_stream(&self) -> &AtomicBool {
+        &self.state.bad_stream
+    }
+    unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
+        self.processor.configure(self.state.settings.load());
+        let usable = |b: &&AudioBuffer| b.mNumberChannels > 0 && !b.mData.is_null();
+        let mut length = usize::MAX;
+        for b in buffers.iter().filter(usable) {
+            length = length.min(frames(b, b.mNumberChannels)?);
+        }
+        if length == usize::MAX {
+            return Some(());
+        }
+        for i in 0..length {
+            let y = self.sample();
+            for b in buffers.iter().filter(usable) {
+                let channels = b.mNumberChannels as usize;
+                unsafe {
+                    slice::from_raw_parts_mut(b.mData.cast::<f32>().add(i * channels), channels)
+                        .fill(y)
+                };
+            }
+        }
+        let end = self.clip.len();
+        self.state.position.store(self.position.min(end), Relaxed);
+        if self.position >= end + LOOK {
+            self.state.finished.store(true, Relaxed);
+        }
+        Some(())
+    }
+}
+
 unsafe extern "C-unwind" fn callback<T: Callback>(
     _: u32,
     _: NonNull<AudioTimeStamp>,
@@ -346,7 +436,7 @@ impl Recorder {
 
     pub fn take(&mut self) -> Result<Vec<f32>, &'static str> {
         if self.shared.bad_stream.load(Relaxed) {
-            return Err("The source microphone’s format changed. Record the step again.");
+            return Err("The microphone’s format changed. Record again.");
         }
         if self.shared.received.swap(false, Relaxed) {
             self.idle = 0;
@@ -354,7 +444,7 @@ impl Recorder {
             self.idle += 1;
         }
         if self.idle > 45 {
-            return Err("No input from the source microphone. Check that it’s connected and on.");
+            return Err("No input from the microphone. Check that it’s connected and on.");
         }
         let Ok(chunk) = self.samples.read_chunk(self.samples.slots()) else {
             return Ok(vec![]);
@@ -429,6 +519,48 @@ impl Player {
         self.state.seek_after.store(position + 1, Relaxed);
         self.state.position.store(position, Relaxed);
         self.state.finished.store(false, Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        self.state.finished.load(Relaxed)
+    }
+
+    pub fn failed(&self) -> bool {
+        self.state.bad_stream.load(Relaxed)
+    }
+}
+
+pub struct Preview {
+    _output: Registration<Booth>,
+    state: Arc<Rehearsal>,
+    pub output: (u32, f64),
+}
+
+impl Preview {
+    pub fn start(
+        output: (u32, f64),
+        rate: f64,
+        clip: Arc<Vec<f32>>,
+        position: usize,
+        settings: Settings,
+    ) -> Result<Self, i32> {
+        let state = Arc::<Rehearsal>::default();
+        state.settings.store(settings);
+        let (device, output_rate) = output;
+        let booth = Booth::new(state.clone(), clip, rate, output_rate, position);
+        Ok(Self {
+            _output: Registration::start(device, booth)?,
+            state,
+            output,
+        })
+    }
+
+    pub fn apply(&self, settings: Settings) {
+        self.state.settings.store(settings);
+    }
+
+    pub fn position(&self) -> usize {
+        self.state.position.load(Relaxed)
     }
 
     pub fn finished(&self) -> bool {

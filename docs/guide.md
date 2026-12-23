@@ -8,6 +8,7 @@ Everything Mic Lift does, switch by switch. To install it, see the
 - [Mac microphone](#mac-microphone)
 - [Enhancement](#enhancement)
 - [Source microphone](#source-microphone)
+- [Hear yourself](#hear-yourself)
 - [Tuning the voice](#tuning-the-voice)
 - [Startup and saved state](#startup-and-saved-state)
 - [Updates](#updates)
@@ -128,6 +129,30 @@ Enhanced is left out of the list because it carries Mic Lift’s own output.
 Switching while audio is live restarts it on the new source. Mic Lift
 remembers the choice. If that microphone is disconnected, it appears as
 **not connected** until you reconnect it or choose another.
+
+## Hear yourself
+
+**Hear yourself**, the last card in the window, plays your voice back the
+way apps hear it.
+
+1. Click **Record** and say something.
+2. Pause for about a second. Mic Lift stops recording and plays it back.
+   Click **Stop** to end the recording sooner.
+3. Click **Play** to hear it again, or **Record** to say something new.
+
+With **Enhancement** on, you hear the source microphone with your settings.
+With it off, you hear the Mac microphone as it is.
+
+To set the sliders by ear, turn on **Enhancement**, click **Play** and move
+them. Changes take effect while it plays, and the bars turn orange where the
+peak limiter turns your voice down by 1 dB or more. Turn **Enhancement** off
+and on to compare.
+
+A recording lasts up to 15 seconds. If Mic Lift doesn’t hear a voice within
+8 seconds, it stops and says so. Playback goes to the Mac’s sound output, so
+on a call use headphones to keep the microphone from picking it up. Mic Lift
+keeps only the last recording, in memory, and discards it when you close the
+window or switch to another microphone.
 
 ## Tuning the voice
 

@@ -1,6 +1,6 @@
 use super::{App, Compared, Guide, Phase, State, Step};
 use crate::{
-    canvas::{BODY, Button, Canvas, END, Label, Surface, frame, primary_style, symbol},
+    canvas::{BODY, Button, Canvas, END, Label, Surface, frame, primary_style, set_icon, symbol},
     panel::{FOOTER_HEIGHT, FOOTER_ROW, MARGIN, WIDTH, accent, rect, secondary, title_row},
     tune::{MAX_CHOICES, Tone, Variant},
     waveform::Waveform,
@@ -253,7 +253,7 @@ impl Comparison {
     fn new(app: &App, title_row: f64) -> Self {
         let c = Canvas::new(app.mtm());
         let details = c.button(app, "Settings", sel!(setupDetails:));
-        details.setImage(symbol("slider.horizontal.3").as_deref());
+        set_icon(&details, "slider.horizontal.3");
         details.setToolTip(Some(ns_string!(
             "Show or hide settings under each waveform"
         )));
@@ -278,7 +278,7 @@ impl Comparison {
         c.add(&segment, MARGIN - 2., 197., BODY + 4., 30.);
         let tiles = (0..MAX_CHOICES).map(|i| Tile::new(&c, app, i)).collect();
         let back = c.button(app, "Back", sel!(setupBack:));
-        back.setImage(symbol("chevron.left").as_deref());
+        set_icon(&back, "chevron.left");
         c.add(&back, AFTER_CANCEL - 8., FOOTER_ROW, 64., 30.);
         let original = c.button(app, "Original", sel!(setupPlay:));
         c.add(&original, AFTER_CANCEL + 64., FOOTER_ROW, 100., 30.);
@@ -288,7 +288,7 @@ impl Comparison {
         let (advance, fill) = c.primary(app, sel!(setupNarrow:), 130.);
         let apply = c.button(app, "Apply", sel!(setupChoose:));
         primary_style(&apply);
-        apply.setImage(symbol("checkmark").as_deref());
+        set_icon(&apply, "checkmark");
         c.add(&apply, END - 130., FOOTER_ROW, 130., 34.);
         Self {
             view: c.view,
@@ -314,13 +314,10 @@ impl Comparison {
         self.original.setHidden(review);
         self.original.setEnabled(!pending);
         self.original.setTag(r.cards.len() as isize);
-        self.original.setImage(
-            symbol(if s.playing == Some(r.cards.len()) {
-                "stop.fill"
-            } else {
-                "play.fill"
-            })
-            .as_deref(),
+        let playing = s.playing == Some(r.cards.len());
+        set_icon(
+            &self.original,
+            if playing { "stop.fill" } else { "play.fill" },
         );
         for (i, tile) in self.tiles.iter().enumerate() {
             let visible = i < r.cards.len();
@@ -344,9 +341,9 @@ impl Comparison {
         } else {
             action
         }));
-        self.advance.setImage(symbol("arrow.right").as_deref());
         self.advance
             .setImagePosition(NSCellImagePosition::ImageRight);
+        set_icon(&self.advance, "arrow.right");
         let status = if review {
             "Save for this microphone".into()
         } else if r.required() == 1 {

@@ -1,3 +1,11 @@
+[unreleased]
+new = [
+  "Hear yourself, a new card in the window, plays your voice back the way apps hear it. Click Record, say something and pause. With Enhancement on, you hear your settings, and moving the sliders while it plays changes the sound right away. With it off, you hear the Mac microphone as it is. Click Play to hear it again.",
+]
+fixes = [
+  "Tune your voice tells you when the source microphone is muted instead of recording silence.",
+]
+
 [[release]]
 version = "1.8"
 new = [

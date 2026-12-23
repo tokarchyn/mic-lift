@@ -3,6 +3,7 @@ mod canvas;
 mod devices;
 mod driver;
 mod dsp;
+mod hear;
 mod help;
 mod icon;
 mod install;
@@ -132,6 +133,7 @@ define_class!(
             if self.ivars().recording.get() {
                 self.use_shortcut();
             }
+            self.panel().hear.discard();
             self.leave_setup();
             if !self.install_page().is_waiting() {
                 self.leave_install();
@@ -246,6 +248,18 @@ define_class!(
         fn adjust(&self, _: &AnyObject) {
             self.panel().adjust();
             self.apply();
+        }
+
+        #[unsafe(method(hearRecord:))]
+        fn hear_record(&self, _: &AnyObject) {
+            self.panel().hear.record(heard_source);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(hearPlay:))]
+        fn hear_play(&self, _: &AnyObject) {
+            self.panel().hear.play();
+            self.sync_ticker();
         }
 
         #[unsafe(method(toggle:))]
@@ -393,7 +407,10 @@ define_class!(
 
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
-            self.setup().tick();
+            if self.setup().busy() {
+                self.setup().tick();
+            }
+            self.panel().hear.tick();
             self.sync_ticker();
         }
 
@@ -510,20 +527,52 @@ fn listening_detail() -> String {
     }
 }
 
-fn recording_source() -> Result<(u32, f64), String> {
+fn allow_recording() -> Result<(), String> {
     match permission() {
-        Permission::Authorized => {}
+        Permission::Authorized => Ok(()),
         Permission::NotDetermined => {
             request_permission();
-            return Err("Allow microphone access, then press Start Recording again.".into());
+            Err("Allow microphone access, then start recording again.".into())
         }
-        _ => return Err(format!("Allow {} in Privacy & Security → Microphone.", name())),
+        _ => Err(format!("Allow {} in Privacy & Security → Microphone.", name())),
     }
+}
+
+fn recordable(mic: u32, role: &str) -> Result<(u32, f64), String> {
+    let rate = devices::input_rate(mic)
+        .ok_or_else(|| format!("Set the {role} to mono or stereo in Audio MIDI Setup."))?;
+    if devices::is_muted(mic) == Some(true) {
+        return Err(format!("The {role} is muted. Unmute it, then start recording again."));
+    }
+    Ok((mic, rate))
+}
+
+fn recording_source() -> Result<(u32, f64), String> {
+    allow_recording()?;
     let mic = devices::source(chosen_source().as_deref())
         .ok_or("Choose a source microphone on the main page first.")?;
-    let rate = devices::input_rate(mic)
-        .ok_or("Set the source microphone to mono or stereo in Audio MIDI Setup.")?;
-    Ok((mic, rate))
+    recordable(mic, "source microphone")
+}
+
+fn heard_microphone() -> Option<u32> {
+    if enhancing() {
+        devices::source(chosen_source().as_deref())
+    } else {
+        devices::system_microphone().filter(|&mic| Some(mic) != devices::enhanced())
+    }
+}
+
+fn heard_source() -> Result<(u32, f64), String> {
+    if enhancing() {
+        return recording_source();
+    }
+    allow_recording()?;
+    let mic = heard_microphone().ok_or(if devices::system_microphone().is_some() {
+        "Mic Lift Enhanced is silent while Enhancement is off. Turn it on to hear yourself."
+    } else {
+        "Connect a microphone, then start recording again."
+    })?;
+    recordable(mic, "Mac microphone")
 }
 
 impl App {
@@ -551,6 +600,9 @@ impl App {
     }
 
     fn show_home(&self, visible: bool) {
+        if !visible {
+            self.panel().hear.stop();
+        }
         self.panel().show_home(visible);
         self.sync_monitor();
     }
@@ -655,6 +707,7 @@ impl App {
         mute::forget_devices();
         self.ivars().pipe.take();
         self.ivars().monitor.take();
+        self.panel().hear.stop();
         self.show_microphones();
         self.keep_mute();
         self.status(ready_or_issue());
@@ -677,7 +730,7 @@ impl App {
 
     fn sync_ticker(&self) {
         let mut ticker = self.ivars().ticker.borrow_mut();
-        if self.setup().busy() {
+        if self.setup().busy() || self.panel().hear.busy() {
             ticker.get_or_insert_with(|| self.repeating(sel!(tick:)));
         } else if let Some(timer) = ticker.take() {
             timer.invalidate();
@@ -733,6 +786,7 @@ impl App {
             self.setup().restart(self.panel().settings());
             self.sync_ticker();
         }
+        self.panel().hear.follow(heard_microphone());
         self.sync_monitor();
     }
 
@@ -981,6 +1035,7 @@ impl App {
         let on = enhancing();
         let text = NSString::from_str(message);
         self.panel().set_status(&text, live, on, pending);
+        self.panel().hear.follow(heard_microphone());
         self.tray().update(&text, live, on, pending);
     }
 

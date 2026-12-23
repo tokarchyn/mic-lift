@@ -137,6 +137,27 @@ impl Levels {
     }
 }
 
+fn scaled(frame: usize, from: f64, to: f64) -> usize {
+    (frame as f64 * to / from).round() as usize
+}
+
+pub fn resample(source: &[f32], from: f64, to: f64) -> Vec<f32> {
+    if from == to {
+        return source.to_vec();
+    }
+    let step = from / to;
+    let last = source.len().saturating_sub(1);
+    (0..scaled(source.len(), from, to))
+        .map(|i| {
+            let position = i as f64 * step;
+            let j = (position as usize).min(last);
+            let a = source[j];
+            let b = source.get(j + 1).copied().unwrap_or(a);
+            a + (b - a) * (position - j as f64) as f32
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct TestClip {
     pub samples: Vec<f32>,
@@ -147,24 +168,9 @@ pub struct TestClip {
 
 impl TestClip {
     pub fn resample(&self, rate: f64) -> Self {
-        if rate == self.rate {
-            return self.clone();
-        }
-        let step = self.rate / rate;
-        let scale = |i: usize| (i as f64 / step).round() as usize;
-        let source = &self.samples;
-        let last = source.len().saturating_sub(1);
-        let samples = (0..scale(source.len()))
-            .map(|i| {
-                let position = i as f64 * step;
-                let j = (position as usize).min(last);
-                let a = source[j];
-                let b = source.get(j + 1).copied().unwrap_or(a);
-                a + (b - a) * (position - j as f64) as f32
-            })
-            .collect();
+        let scale = |i| scaled(i, self.rate, rate);
         Self {
-            samples,
+            samples: resample(&self.samples, self.rate, rate),
             rate,
             pause: scale(self.pause.start)..scale(self.pause.end),
             loud_start: scale(self.loud_start),
@@ -587,7 +593,7 @@ pub fn bars(values: &[f32], count: usize) -> Vec<f32> {
         .collect()
 }
 
-fn windows(samples: &[f32], size: usize) -> Vec<f32> {
+pub fn windows(samples: &[f32], size: usize) -> Vec<f32> {
     samples
         .chunks(size.max(1))
         .map(|w| db((w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()))

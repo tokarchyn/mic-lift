@@ -219,7 +219,7 @@ impl Recording {
         c.view.addSubview(&wave);
         let redo = c.button(app, "Record again", sel!(setupRedo:));
         redo.setContentTintColor(Some(&accent()));
-        redo.setImage(symbol("arrow.counterclockwise").as_deref());
+        set_icon(&redo, "arrow.counterclockwise");
         c.add(&redo, CENTER - 75., 455., 150., 32.);
         let lock = c.image("lock", AFTER_CANCEL, FOOTER_ROW, 14.);
         let privacy = c.label(
@@ -374,7 +374,7 @@ impl Recording {
             NSCellImagePosition::ImageLeft
         });
         self.record.setTitle(&NSString::from_str(name));
-        self.record.setImage(symbol(image).as_deref());
+        set_icon(&self.record, image);
         let x = AFTER_CANCEL + if s.retaking() { 38. } else { 0. };
         self.lock.setHidden(!s.message.is_empty());
         self.privacy.setHidden(!s.message.is_empty());
