@@ -264,6 +264,7 @@ impl Comparison {
                     ns_string!("Full clip"),
                     ns_string!("Normal"),
                     ns_string!("Pause"),
+                    ns_string!("Short"),
                     ns_string!("Quiet"),
                     ns_string!("Loud"),
                 ]),
@@ -422,7 +423,7 @@ impl View {
                 label
             })
             .collect();
-        let title = page.centered("Record four short takes", 121., 23., true);
+        let title = page.centered("Record five short takes", 121., 23., true);
         let guide = page.centered("Use the microphone you use for calls.", 153., 13., false);
         guide.setTextColor(Some(&secondary()));
         page.view.setHidden(true);
@@ -482,7 +483,7 @@ impl View {
                 Phase::Explore => (
                     1,
                     "Pick two favorites",
-                    "Play the same moment across samples. Select two cards to keep.",
+                    "Boost grows from the first sample to the last. Select two to keep.",
                 ),
                 Phase::Refine => (
                     1,

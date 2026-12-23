@@ -238,6 +238,25 @@ fn voice_envelopes_floor_target_and_recovery() {
 }
 
 #[test]
+fn boost_opens_within_the_first_letter_of_a_word() {
+    for rate in [48000, 44100] {
+        let s = Settings {
+            boost_tenths: 300,
+            floor: -65,
+            goal: -10,
+            ..Settings::default()
+        };
+        let mut p = Processor::new(rate as f64, s);
+        tone(&mut p, s, rate, -70., 1000.);
+        for i in 0..rate * 3 / 100 {
+            let x = SQRT_2 * (TAU * 1000. * i as f64 / rate as f64).sin();
+            p.process(x as f32 * amplitude(-40.));
+        }
+        assert!(p.applied_db > 26., "{}", p.applied_db);
+    }
+}
+
+#[test]
 fn manual_ceiling_overload_guard_and_low_cut() {
     for rate in [48000, 44100] {
         let mut s = Settings {

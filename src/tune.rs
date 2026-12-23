@@ -2,16 +2,31 @@ use crate::dsp::{Processor, Settings, db};
 use std::{array, ops::Range, sync::Arc, thread};
 
 pub const MAX_CHOICES: usize = 6;
+pub const SECTIONS: usize = 6;
+const PAUSE: usize = 2;
+const SHORT: usize = 3;
+const SPEECH: [usize; 4] = [1, SHORT, 4, 5];
 pub const CLIP: f32 = -1.0;
 pub const NOISY: f32 = -48.0;
 const LOUD_WARNING: f32 = -9.0;
-const BOOST_LIMITS: (f32, f32) = (0.0, 60.0);
+const STRONGEST_BOOST: (f32, f32) = (12.0, 60.0);
+const BOOST_STEPS: usize = 2 * MAX_CHOICES - 1;
 const FLOOR_LIMITS: (f32, f32) = (-90.0, -30.0);
-const FIRST_SPAN: f32 = 12.0;
+const FLOOR_ABOVE_ROOM: f32 = 3.0;
+const FLOOR_BELOW_QUIET: f32 = 18.0;
+const FLOOR_RAISES: [f32; 5] = [0.0, 2.0, 4.0, 6.0, 8.0];
+const NEAR_ROOM: f32 = 6.0;
+const SETTLE_WINDOWS: usize = 2;
+const MAX_NOISE_LIFT: f32 = 3.0;
+const MAX_REDUCTION: f32 = 3.0;
 
 const GRACE: f64 = 0.5;
 pub const ROOM_SECONDS: f64 = 3.0;
 const SPEECH_SECONDS: f64 = 2.5;
+const LOUD_SECONDS: f64 = 0.6;
+const SHORT_WORDS: usize = 3;
+const WORD_SECONDS: f64 = 0.1;
+const WORD_PAUSE: f64 = 0.2;
 const END_PAUSE: f64 = 0.6;
 const REPEAT_PAUSE: f64 = 1.2;
 const MIN_ATTEMPT: f64 = 0.25;
@@ -29,17 +44,25 @@ const AUDIBLE_DIFFERENCE: f32 = 0.5;
 pub enum Step {
     Room,
     Normal,
+    Short,
     Quiet,
     Loud,
 }
 
 impl Step {
-    pub const ALL: [Self; 4] = [Self::Room, Self::Normal, Self::Quiet, Self::Loud];
+    pub const ALL: [Self; 5] = [
+        Self::Room,
+        Self::Normal,
+        Self::Short,
+        Self::Quiet,
+        Self::Loud,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Room => "Room",
             Self::Normal => "Normal",
+            Self::Short => "Short",
             Self::Quiet => "Quiet",
             Self::Loud => "Loud",
         }
@@ -49,6 +72,7 @@ impl Step {
         match self {
             Self::Room => "When recording starts",
             Self::Normal => "Use your usual voice",
+            Self::Short => "Pause after each word",
             Self::Quiet => "Speak softly",
             Self::Loud => "Speak with energy",
         }
@@ -60,8 +84,9 @@ impl Step {
             Self::Normal => {
                 "“Hi everyone, can you hear me okay? I’ll share my screen in a second.”"
             }
+            Self::Short => "“Bat. Dead. Cap.”",
             Self::Quiet => "“Sorry, give me a moment, I’m looking for that file.”",
-            Self::Loud => "“Yes, that’s exactly it, great job everyone!”",
+            Self::Loud => "“Yes, great job!”",
         }
     }
 }
@@ -135,6 +160,18 @@ impl Levels {
         }
         notes.join(" ")
     }
+
+    fn boosts(&self, goal: f32) -> [f32; BOOST_STEPS] {
+        let (min, max) = STRONGEST_BOOST;
+        let step = (goal - self.quiet).clamp(min, max) / (BOOST_STEPS + 1) as f32;
+        array::from_fn(|i| (step * (i + 2) as f32).round())
+    }
+
+    fn floors(&self) -> [f32; FLOOR_RAISES.len()] {
+        let (min, max) = FLOOR_LIMITS;
+        let lowest = (self.room + FLOOR_ABOVE_ROOM).max(self.quiet - FLOOR_BELOW_QUIET);
+        FLOOR_RAISES.map(|raise| (lowest + raise).round().clamp(min, max))
+    }
 }
 
 fn scaled(frame: usize, from: f64, to: f64) -> usize {
@@ -163,6 +200,7 @@ pub struct TestClip {
     pub samples: Vec<f32>,
     pub rate: f64,
     pub pause: Range<usize>,
+    pub quiet_start: usize,
     pub loud_start: usize,
 }
 
@@ -173,6 +211,7 @@ impl TestClip {
             samples: resample(&self.samples, self.rate, rate),
             rate,
             pause: scale(self.pause.start)..scale(self.pause.end),
+            quiet_start: scale(self.quiet_start),
             loud_start: scale(self.loud_start),
         }
     }
@@ -180,13 +219,15 @@ impl TestClip {
 
 pub struct Guide {
     rate: f64,
-    takes: [Option<Take>; 4],
+    takes: [Option<Take>; Step::ALL.len()],
     step: Option<Step>,
     samples: Vec<f32>,
     ticks: Vec<Tick>,
     envelope: f32,
     window: usize,
     counted: f64,
+    words: usize,
+    word: f64,
     pause: f64,
     overtime: f64,
     heard: f64,
@@ -204,6 +245,8 @@ impl Guide {
             envelope: -120.0,
             window: 0,
             counted: 0.0,
+            words: 0,
+            word: 0.0,
             pause: 0.0,
             overtime: 0.0,
             heard: 0.0,
@@ -261,7 +304,7 @@ impl Guide {
         let normal = self.level(Step::Normal);
         Some(match step {
             Step::Room => (-90.0, NOISY),
-            Step::Normal => (room? + 10.0, CLIP),
+            Step::Normal | Step::Short => (room? + 10.0, CLIP),
             Step::Quiet => {
                 let lo = room? + 5.0;
                 (lo, normal.map_or(CLIP, |n| (n - 4.0).max(lo + 1.0)))
@@ -362,6 +405,9 @@ impl Guide {
         let counted = voiced && peak < CLIP && (lo..=hi).contains(&envelope);
         if counted {
             self.counted += seconds;
+            let started = self.word < WORD_SECONDS;
+            self.word += seconds;
+            self.words += usize::from(started && self.word >= WORD_SECONDS);
         }
         // Speech outside the target range is still an attempt. Time the
         // gap from the last voiced chunk, independent of the meter decay.
@@ -370,8 +416,16 @@ impl Guide {
             self.pause = 0.0;
         } else {
             self.pause += seconds;
+            if self.pause >= WORD_PAUSE {
+                self.word = 0.0;
+            }
         }
-        let enough = self.counted >= SPEECH_SECONDS;
+        let progress = match step {
+            Step::Short => self.words as f64 / SHORT_WORDS as f64,
+            Step::Loud => self.counted / LOUD_SECONDS,
+            _ => self.counted / SPEECH_SECONDS,
+        };
+        let enough = progress >= 1.0;
         if enough {
             self.overtime += seconds;
         }
@@ -402,7 +456,13 @@ impl Guide {
         } else if enough {
             (Tone::Good, "Got it. Finish your sentence.")
         } else if self.heard >= MIN_ATTEMPT && self.pause >= REPEAT_PAUSE {
-            (Tone::Warning, "Please read the sentence again")
+            let again = match (step, self.words) {
+                (Step::Short, 0) => "Please say the words again",
+                (Step::Short, 1) => "Two more words, one at a time",
+                (Step::Short, _) => "One more word",
+                _ => "Please read the sentence again",
+            };
+            (Tone::Warning, again)
         } else if self.pause > SILENT_WARNING {
             (Tone::Warning, "No voice detected · Check your microphone")
         } else if envelope < threshold {
@@ -429,7 +489,7 @@ impl Guide {
         Feedback {
             tone,
             message,
-            progress: (self.counted / SPEECH_SECONDS).min(1.0) as f32,
+            progress: progress.min(1.0) as f32,
             done,
         }
     }
@@ -452,9 +512,10 @@ impl Guide {
 
     pub fn test_clip(&self) -> Option<TestClip> {
         let take = |step: Step| self.takes[step as usize].as_ref();
-        let (room, normal, quiet, loud) = (
+        let (room, normal, short, quiet, loud) = (
             take(Step::Room)?,
             take(Step::Normal)?,
+            take(Step::Short)?,
             take(Step::Quiet)?,
             take(Step::Loud)?,
         );
@@ -463,6 +524,8 @@ impl Guide {
         let start = samples.len();
         samples.extend_from_slice(&room.samples[..pause]);
         let end = samples.len();
+        samples.extend_from_slice(&short.samples);
+        let quiet_start = samples.len();
         samples.extend_from_slice(&quiet.samples);
         let loud_start = samples.len();
         samples.extend_from_slice(&loud.samples);
@@ -470,6 +533,7 @@ impl Guide {
             samples,
             rate: self.rate,
             pause: start..end,
+            quiet_start,
             loud_start,
         })
     }
@@ -486,74 +550,6 @@ fn percentile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
 
 fn median(values: impl Iterator<Item = f32>) -> f32 {
     percentile(values, 0.5)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Axis {
-    pub lo: f32,
-    pub hi: f32,
-}
-
-impl Axis {
-    fn new(a: f32, b: f32, span: f32, (min, max): (f32, f32)) -> Self {
-        let (mut lo, mut hi) = (a.min(b).round(), a.max(b).round());
-        if hi - lo < span {
-            lo = ((lo + hi) / 2.0).round() - (span / 2.0).round();
-            hi = lo + span;
-        }
-        if lo < min {
-            hi += min - lo;
-            lo = min;
-        }
-        if hi > max {
-            lo = (lo - (hi - max)).max(min);
-            hi = max;
-        }
-        Self { lo, hi }
-    }
-
-    pub fn values(self) -> [f32; 3] {
-        [self.lo, ((self.lo + self.hi) / 2.0).round(), self.hi]
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Grid {
-    pub boost: Axis,
-    pub floor: Axis,
-}
-
-impl Grid {
-    pub fn first(levels: &Levels, goal: f32) -> Self {
-        Self {
-            boost: Axis::new(
-                goal - levels.normal - 6.0,
-                goal - levels.quiet + 6.0,
-                FIRST_SPAN,
-                BOOST_LIMITS,
-            ),
-            floor: Axis::new(
-                levels.room - 3.0,
-                levels.quiet - 3.0,
-                FIRST_SPAN,
-                FLOOR_LIMITS,
-            ),
-        }
-    }
-
-    pub fn boosts(&self) -> [f32; 3] {
-        let [lo, mid, hi] = self.boost.values();
-        [hi, mid, lo]
-    }
-
-    pub fn floors(&self) -> [f32; 3] {
-        self.floor.values()
-    }
-
-    pub fn cells(&self) -> [(f32, f32); 9] {
-        let (boosts, floors) = (self.boosts(), self.floors());
-        array::from_fn(|i| (boosts[i / 3], floors[i % 3]))
-    }
 }
 
 pub struct Rendered {
@@ -622,20 +618,12 @@ pub struct Variant {
     pub levels: Vec<f32>,
     pub limiting: Vec<f32>,
     // Typical speech levels and steady room noise, measured after processing.
-    signature: [f32; 4],
+    signature: [f32; SECTIONS - 1],
 }
 
 impl Variant {
     pub fn reduction(&self) -> f32 {
         self.limiting.iter().copied().fold(0., f32::max)
-    }
-
-    fn distance(&self, other: &Self) -> f32 {
-        self.signature
-            .iter()
-            .zip(other.signature)
-            .map(|(x, y)| (x - y).powi(2))
-            .sum()
     }
 
     fn delta(&self, other: &Self) -> f32 {
@@ -658,10 +646,17 @@ pub struct Round {
     pub cards: Vec<Variant>,
     pub original: Variant,
     pub rate: f64,
-    pub sections: [Range<usize>; 5],
+    pub sections: [Range<usize>; SECTIONS],
+    room: f32,
     // Positions along the line between the two favorites. Retain the position
     // even if a duplicate or poor intermediate version was skipped.
     positions: Vec<u8>,
+}
+
+fn spread(count: usize) -> impl Iterator<Item = usize> {
+    let shown = count.min(MAX_CHOICES);
+    let gaps = shown.saturating_sub(1).max(1);
+    (0..shown).map(move |i| (i * (count - 1) + gaps / 2) / gaps)
 }
 
 fn between(a: Settings, b: Settings, sixths: u8) -> Settings {
@@ -675,17 +670,21 @@ fn between(a: Settings, b: Settings, sixths: u8) -> Settings {
 }
 
 impl Round {
-    fn measure(&self, levels: &[f32]) -> [f32; 4] {
+    fn measure(&self, levels: &[f32]) -> [f32; SECTIONS - 1] {
         let size = (self.rate * WINDOW_SECONDS) as usize;
         array::from_fn(|i| {
-            let span = &self.sections[i + 1];
+            let section = i + 1;
+            let span = &self.sections[section];
             // Let gain from normal speech decay before measuring the pause.
-            let start = (span.start / size + if i == 1 { 4 } else { 0 }).min(levels.len());
+            let settle = if section == PAUSE { 4 } else { 0 };
+            let start = (span.start / size + settle).min(levels.len());
             let end = (span.end / size).clamp(start, levels.len());
-            percentile(
-                levels[start..end].iter().copied(),
-                if i == 1 { 0.5 } else { 0.75 },
-            )
+            let typical = match section {
+                PAUSE => 0.5,
+                SHORT => 0.9,
+                _ => 0.75,
+            };
+            percentile(levels[start..end].iter().copied(), typical)
         })
     }
 
@@ -704,11 +703,45 @@ impl Round {
     }
 
     fn acceptable(&self, v: &Variant) -> bool {
-        v.signature[1] <= self.original.signature[1] + 6. && v.reduction() <= 3.
+        self.noise_lift(v) <= MAX_NOISE_LIFT && v.reduction() <= MAX_REDUCTION
+    }
+
+    fn noise_lift(&self, v: &Variant) -> f32 {
+        let original = &self.original.levels;
+        let near_room = |level: &f32| (level - self.room).abs() <= NEAR_ROOM;
+        let lifts = original
+            .windows(SETTLE_WINDOWS + 1)
+            .zip(v.levels.windows(SETTLE_WINDOWS + 1))
+            .filter(|(before, _)| before.iter().all(near_room))
+            .map(|(before, after)| after[SETTLE_WINDOWS] - before[SETTLE_WINDOWS]);
+        percentile(lifts, 0.95)
+    }
+
+    fn room_while_speaking(&self) -> f32 {
+        let size = (self.rate * WINDOW_SECONDS) as usize;
+        SPEECH
+            .map(|take| {
+                let span = &self.sections[take];
+                let levels = &self.original.levels[span.start / size..span.end / size];
+                percentile(levels.iter().copied(), 0.05)
+            })
+            .into_iter()
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    fn cleanest(&self, settings: Settings, floors: &[f32]) -> Option<Variant> {
+        floors
+            .iter()
+            .map(|&floor| {
+                self.process(Settings {
+                    floor: floor as i8,
+                    ..settings
+                })
+            })
+            .find(|v| self.acceptable(v))
     }
 
     pub fn explore(clip: TestClip, levels: Levels, base: Settings) -> Result<Self, String> {
-        let grid = Grid::first(&levels, base.goal.into());
         let rate = clip.rate;
         let n = clip.samples.len();
         let pause = clip.pause;
@@ -716,7 +749,7 @@ impl Round {
             original: Variant {
                 name: "Original".into(),
                 settings: None,
-                signature: [0.; 4],
+                signature: [0.; SECTIONS - 1],
                 levels: windows(&clip.samples, (rate * WINDOW_SECONDS) as usize),
                 samples: Arc::new(clip.samples),
                 limiting: vec![],
@@ -725,60 +758,50 @@ impl Round {
                 0..n,
                 0..pause.start,
                 pause.clone(),
-                pause.end..clip.loud_start,
+                pause.end..clip.quiet_start,
+                clip.quiet_start..clip.loud_start,
                 clip.loud_start..n,
             ],
+            room: levels.room,
             rate,
             phase: Phase::Explore,
             cards: vec![],
             positions: vec![],
         };
         round.original.signature = round.measure(&round.original.levels);
-        let goals = match base.goal {
-            -30..=-28 => [base.goal, base.goal + 3, base.goal + 6],
-            -14..=-12 => [base.goal, base.goal - 3, base.goal - 6],
-            goal => [goal, goal - 3, goal + 3],
+        round.room = levels.room.max(round.room_while_speaking());
+        let levels = Levels {
+            room: round.room,
+            ..levels
         };
-        let mut candidates = vec![];
-        // Evaluate the midpoint first so that an equivalent variant cannot
-        // displace it. Keep the saved voice target in the search at the edges.
-        for cell in [4, 0, 1, 2, 3, 5, 6, 7, 8] {
-            let (boost, floor) = grid.cells()[cell];
-            for goal in goals {
-                let setting = Settings {
-                    smart: true,
-                    boost_tenths: (boost * 10.) as u16,
-                    floor: floor as i8,
-                    goal,
-                    ..base
-                };
-                candidates.push(setting);
-            }
-        }
-        // Keep only measurements during the search, not 27 full-length recordings.
+        let floors = levels.floors();
         let mut pool: Vec<Variant> = vec![];
-        for batch in candidates.chunks(3) {
+        for batch in levels.boosts(base.goal.into()).chunks(4) {
             let measured = thread::scope(|scope| {
-                let round = &round;
+                let (round, floors) = (&round, &floors);
                 let jobs: Vec<_> = batch
                     .iter()
-                    .map(|&s| {
+                    .map(|&boost| {
+                        let settings = Settings {
+                            smart: true,
+                            boost_tenths: (boost * 10.) as u16,
+                            ..base
+                        };
                         scope.spawn(move || {
-                            let mut v = round.process(s);
+                            let mut v = round.cleanest(settings, floors)?;
                             v.samples = Arc::default();
-                            v
+                            Some(v)
                         })
                     })
                     .collect();
                 jobs.into_iter()
-                    .map(|j| j.join().unwrap())
+                    .filter_map(|j| j.join().unwrap())
                     .collect::<Vec<_>>()
             });
             for v in measured {
-                if round.acceptable(&v)
-                    && !pool
-                        .iter()
-                        .any(|other| sounds_same(&v.levels, &other.levels))
+                if !pool
+                    .iter()
+                    .any(|other| sounds_same(&v.levels, &other.levels))
                 {
                     pool.push(v);
                 }
@@ -787,26 +810,13 @@ impl Round {
         if pool.is_empty() {
             return Err("All samples boost noise or limit too heavily. Check the mic level and record again.".into());
         }
-        // Maximize distance to the nearest already selected sound.
-        let mut selected = vec![pool.remove(0)];
-        while !pool.is_empty() && selected.len() < MAX_CHOICES {
-            let score = |v: &Variant| {
-                selected
-                    .iter()
-                    .map(|s| s.distance(v))
-                    .fold(f32::INFINITY, f32::min)
-            };
-            let best = (0..pool.len())
-                .max_by(|&i, &j| score(&pool[i]).total_cmp(&score(&pool[j])))
-                .unwrap();
-            selected.push(pool.remove(best));
-        }
-        for (i, v) in selected.into_iter().enumerate() {
-            let name = format!("Sample {}", (b'A' + i as u8) as char);
-            round
-                .cards
-                .push(round.process(v.settings.unwrap()).named(&name));
-        }
+        round.cards = spread(pool.len())
+            .enumerate()
+            .map(|(i, chosen)| {
+                let name = format!("Sample {}", (b'A' + i as u8) as char);
+                round.process(pool[chosen].settings.unwrap()).named(&name)
+            })
+            .collect();
         Ok(round)
     }
 

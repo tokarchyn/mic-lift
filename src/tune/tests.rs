@@ -76,6 +76,14 @@ fn speak_after_grace(guide: &mut Guide, mic: &mut Mic, step: Step, voice: f32) {
     assert!((level - voice).abs() < 1.0, "{step:?} measured {level}");
 }
 
+fn say_words(guide: &mut Guide, mic: &mut Mic, words: usize) -> Feedback {
+    for _ in 0..words {
+        feed(guide, mic, Some(-40.0), 4);
+        feed(guide, mic, None, 6);
+    }
+    feed(guide, mic, None, 1)
+}
+
 #[test]
 fn guided_takes_measure_room_and_voice_levels() {
     let mut guide = Guide::new(RATE);
@@ -98,6 +106,13 @@ fn guided_takes_measure_room_and_voice_levels() {
     feed(&mut guide, &mut mic, None, 30);
     speak_after_grace(&mut guide, &mut mic, Step::Normal, -40.0);
 
+    guide.begin(Step::Short);
+    feed(&mut guide, &mut mic, None, 9);
+    say_words(&mut guide, &mut mic, 2);
+    feed(&mut guide, &mut mic, Some(-40.0), 4);
+    until_done(&mut guide, &mut mic, None);
+    assert!((guide.level(Step::Short).unwrap() + 40.0).abs() < 2.0);
+
     guide.begin(Step::Quiet);
     feed(&mut guide, &mut mic, None, 9);
     let too_loud = feed(&mut guide, &mut mic, Some(-40.0), 10);
@@ -115,7 +130,10 @@ fn guided_takes_measure_room_and_voice_levels() {
     assert_eq!(guide.next(), None);
     let clip = guide.test_clip().unwrap();
     assert_eq!(clip.pause.len(), (PAUSE_SECONDS * RATE) as usize);
-    assert!(clip.samples.len() > clip.pause.end + 2 * (SPEECH_SECONDS * RATE) as usize);
+    let seconds = |samples: usize| samples as f64 / RATE;
+    assert!(seconds(clip.quiet_start - clip.pause.end) > 3.0 * 0.24);
+    assert!(seconds(clip.loud_start - clip.quiet_start) > SPEECH_SECONDS);
+    assert!((LOUD_SECONDS..2.0).contains(&seconds(clip.samples.len() - clip.loud_start)));
 }
 
 #[test]
@@ -144,7 +162,62 @@ fn short_reading_prompts_after_a_pause_and_keeps_progress() {
     let full = feed(&mut guide, &mut mic, Some(-40.), 20);
     assert_eq!(full.progress, 1.);
     until_done(&mut guide, &mut mic, None);
-    assert_eq!(guide.next(), Some(Step::Quiet));
+    assert_eq!(guide.next(), Some(Step::Short));
+}
+
+#[test]
+fn short_take_finishes_after_three_separate_words() {
+    let mut guide = Guide::new(RATE);
+    let mut mic = Mic::default();
+    guide.begin(Step::Room);
+    until_done(&mut guide, &mut mic, None);
+    guide.begin(Step::Short);
+    feed(&mut guide, &mut mic, None, 9);
+
+    feed(&mut guide, &mut mic, Some(-40.0), 1);
+    assert_eq!(feed(&mut guide, &mut mic, None, 6).progress, 0.0);
+    assert_eq!(say_words(&mut guide, &mut mic, 1).progress, 1.0 / 3.0);
+    let waiting = feed(&mut guide, &mut mic, None, 20);
+    assert_eq!(waiting.message, "Two more words, one at a time");
+    assert_eq!(say_words(&mut guide, &mut mic, 1).progress, 2.0 / 3.0);
+    assert_eq!(
+        feed(&mut guide, &mut mic, None, 20).message,
+        "One more word"
+    );
+    assert_eq!(feed(&mut guide, &mut mic, Some(-40.0), 4).progress, 1.0);
+    until_done(&mut guide, &mut mic, None);
+    assert_eq!(guide.next(), Some(Step::Normal));
+}
+
+#[test]
+fn words_run_together_count_as_one() {
+    let mut guide = Guide::new(RATE);
+    let mut mic = Mic::default();
+    guide.begin(Step::Room);
+    until_done(&mut guide, &mut mic, None);
+    guide.begin(Step::Short);
+    feed(&mut guide, &mut mic, None, 9);
+    for _ in 0..3 {
+        feed(&mut guide, &mut mic, Some(-40.0), 4);
+        feed(&mut guide, &mut mic, None, 2);
+    }
+    let together = feed(&mut guide, &mut mic, None, 20);
+    assert_eq!(together.progress, 1.0 / 3.0);
+    assert_eq!(together.message, "Two more words, one at a time");
+}
+
+#[test]
+fn one_short_phrase_fills_the_loud_take() {
+    let mut guide = Guide::new(RATE);
+    let mut mic = Mic::default();
+    guide.begin(Step::Room);
+    until_done(&mut guide, &mut mic, None);
+    speak(&mut guide, &mut mic, Step::Normal, -40.0);
+    guide.begin(Step::Loud);
+    feed(&mut guide, &mut mic, None, 9);
+    feed(&mut guide, &mut mic, Some(-30.0), 12);
+    until_done(&mut guide, &mut mic, None);
+    assert!((guide.level(Step::Loud).unwrap() + 30.0).abs() < 1.0);
 }
 
 #[test]
@@ -178,67 +251,107 @@ fn redoing_a_step_keeps_the_other_takes() {
     speak(&mut guide, &mut mic, Step::Normal, -40.0);
     speak(&mut guide, &mut mic, Step::Normal, -36.0);
     assert!(guide.level(Step::Room).is_some());
-    assert_eq!(guide.next(), Some(Step::Quiet));
+    assert_eq!(guide.next(), Some(Step::Short));
+}
+
+const LEVELS: Levels = Levels {
+    room: -68.0,
+    quiet: -52.0,
+    normal: -42.0,
+    loud: -30.0,
+};
+
+#[test]
+fn boosts_climb_evenly_until_the_quiet_voice_reaches_the_target() {
+    let boosts = LEVELS.boosts(-18.0);
+    assert_eq!((boosts[0], boosts[BOOST_STEPS - 1]), (6.0, 34.0));
+    assert!(boosts.windows(2).all(|pair| pair[1] - pair[0] >= 2.0));
+
+    let hot = Levels {
+        quiet: -14.0,
+        ..LEVELS
+    };
+    assert_eq!(hot.boosts(-18.0)[0], 2.0);
+    assert_eq!(hot.boosts(-18.0)[BOOST_STEPS - 1], 12.0);
+
+    let faint = Levels {
+        quiet: -85.0,
+        ..LEVELS
+    };
+    assert_eq!(faint.boosts(-12.0)[BOOST_STEPS - 1], 60.0);
 }
 
 #[test]
-fn first_round_spans_measured_levels() {
-    let levels = Levels {
-        room: -68.0,
-        quiet: -52.0,
-        normal: -42.0,
-        loud: -30.0,
+fn thresholds_start_above_the_room() {
+    assert_eq!(LEVELS.floors(), [-65.0, -63.0, -61.0, -59.0, -57.0]);
+
+    let clear = Levels {
+        quiet: -40.0,
+        ..LEVELS
     };
-    let first = Grid::first(&levels, -18.0);
-    assert_eq!(first.boosts(), [40.0, 29.0, 18.0]);
-    assert_eq!(first.floors(), [-71.0, -63.0, -55.0]);
+    assert_eq!(clear.floors()[0], -58.0);
 
-    let edge = Axis::new(0., 0., 12., BOOST_LIMITS);
-    assert_eq!(edge.values(), [0., 6., 12.]);
-
-    let crowded = Grid::first(
-        &Levels {
-            room: -60.0,
-            quiet: -57.0,
-            normal: -50.0,
-            loud: -40.0,
-        },
-        -18.0,
-    );
-    assert_eq!(crowded.floors(), [-68.0, -62.0, -56.0]);
-    assert_eq!(crowded.boosts(), [45.0, 36.0, 26.0]);
+    let silent = Levels {
+        room: -120.0,
+        quiet: -110.0,
+        ..LEVELS
+    };
+    assert_eq!(silent.floors(), [-90.0; 5]);
+    let roaring = Levels {
+        room: -30.0,
+        ..LEVELS
+    };
+    assert_eq!(roaring.floors(), [-30.0; 5]);
 }
 
-fn test_clip(mic: &mut Mic) -> TestClip {
+#[test]
+fn choices_are_spread_from_first_to_last() {
+    let chosen = |count| spread(count).collect::<Vec<_>>();
+    assert_eq!(chosen(0), []);
+    assert_eq!(chosen(1), [0]);
+    assert_eq!(chosen(4), [0, 1, 2, 3]);
+    assert_eq!(chosen(7), [0, 1, 2, 4, 5, 6]);
+    assert_eq!(chosen(11), [0, 2, 4, 6, 8, 10]);
+}
+
+fn words(mic: &mut Mic, seconds: usize, room: f32, voice: f32) -> Vec<f32> {
+    let part = RATE as usize / 2;
+    (0..seconds * 2)
+        .flat_map(|i| mic.samples(part, room, (i % 2 == 1).then_some(voice)))
+        .collect()
+}
+
+fn test_clip(mic: &mut Mic, room_while_speaking: f32) -> TestClip {
     let second = RATE as usize;
-    let mut samples = mic.samples(2 * second, -68.0, Some(-42.0));
+    let mut samples = words(mic, 2, room_while_speaking, -42.0);
     let start = samples.len();
     samples.extend(mic.samples(2 * second, -68.0, None));
     let end = samples.len();
-    samples.extend(mic.samples(2 * second, -68.0, Some(-52.0)));
-    samples.extend(mic.samples(second, -68.0, Some(-30.0)));
+    samples.extend(words(mic, 1, room_while_speaking, -42.0));
+    samples.extend(words(mic, 2, room_while_speaking, -52.0));
+    samples.extend(words(mic, 1, room_while_speaking, -30.0));
     TestClip {
         samples,
         rate: RATE,
         pause: start..end,
-        loud_start: 6 * second,
+        quiet_start: 5 * second,
+        loud_start: 7 * second,
     }
 }
 
 fn explore() -> Round {
-    let levels = Levels {
-        room: -68.,
-        quiet: -52.,
-        normal: -42.,
-        loud: -30.,
-    };
+    explore_with_room(-68.0)
+}
+
+fn explore_with_room(room_while_speaking: f32) -> Round {
     let base = Settings {
         smart: false,
         low_cut: true,
         peak: -3,
         ..Settings::default()
     };
-    Round::explore(test_clip(&mut Mic::default()), levels, base).unwrap()
+    let clip = test_clip(&mut Mic::default(), room_while_speaking);
+    Round::explore(clip, LEVELS, base).unwrap()
 }
 
 #[test]
@@ -247,11 +360,12 @@ fn first_round_offers_distinct_sounds_and_preserves_filters() {
     assert_eq!(round.cards.len(), 6);
     assert_eq!(round.required(), 2);
     assert_eq!(round.sections[2], 96000..192000);
-    assert_eq!(round.sections[3], 192000..288000);
-    assert_eq!(round.sections[4], 288000..336000);
+    assert_eq!(round.sections[SHORT], 192000..240000);
+    assert_eq!(round.sections[4], 240000..336000);
+    assert_eq!(round.sections[5], 336000..384000);
     for (i, v) in round.cards.iter().enumerate() {
         let s = v.settings.unwrap();
-        assert!(s.smart && s.low_cut && s.peak == -3);
+        assert!(s.smart && s.low_cut && s.peak == -3 && s.goal == -18);
         assert!(round.acceptable(v));
         assert_eq!(v.samples.len(), round.original.samples.len());
         assert_eq!(v.levels.len(), v.limiting.len());
@@ -264,24 +378,65 @@ fn first_round_offers_distinct_sounds_and_preserves_filters() {
 }
 
 #[test]
-fn low_floor_lifts_the_room_in_pauses() {
+fn first_round_runs_from_a_gentle_boost_to_a_strong_one() {
+    let round = explore();
+    let boosts: Vec<f32> = round
+        .cards
+        .iter()
+        .map(|v| v.settings.unwrap().boost())
+        .collect();
+    assert_eq!(boosts, [6., 11., 17., 23., 28., 34.]);
+    let quiet: Vec<f32> = round.cards.iter().map(|v| v.signature[3]).collect();
+    assert!(quiet.windows(2).all(|pair| pair[1] > pair[0] + 2.));
+}
+
+#[test]
+fn noise_between_words_rules_out_a_threshold_that_pauses_alone_would_allow() {
     let round = explore();
     let settings = Settings {
-        boost_tenths: 400,
-        floor: -80,
+        boost_tenths: 280,
+        floor: -71,
         ..Settings::default()
     };
-    let open = round.process(settings);
-    let gated = round.process(Settings {
-        floor: -64,
-        ..settings
-    });
-    assert!(open.signature[1] > gated.signature[1] + 20.);
-    assert!(!round.acceptable(&open));
-    assert!((gated.signature[1] + 68.).abs() < 1.);
-    // The abrupt jump from quiet to loud still hits the limiter at +40 dB.
-    assert!(gated.reduction() > 3.);
-    assert!(!round.acceptable(&gated));
+    let noisy = round.process(settings);
+    assert!(noisy.signature[1] <= round.original.signature[1] + 6.);
+    assert!(round.noise_lift(&noisy) > MAX_NOISE_LIFT);
+    assert!(!round.acceptable(&noisy));
+
+    let clean = round.cleanest(settings, &LEVELS.floors()).unwrap();
+    assert!(clean.settings.unwrap().floor >= -65);
+    assert!(round.noise_lift(&clean) <= MAX_NOISE_LIFT);
+}
+
+#[test]
+fn a_room_that_gets_louder_during_speech_raises_the_threshold() {
+    let round = explore_with_room(-60.0);
+    assert!((round.room + 60.).abs() < 1.5, "{}", round.room);
+    assert_eq!(round.cards.len(), 6);
+    for v in &round.cards {
+        assert!(v.settings.unwrap().floor >= -58);
+        assert!(round.noise_lift(v) <= MAX_NOISE_LIFT);
+    }
+}
+
+#[test]
+fn heavy_limiting_rules_out_a_strong_boost() {
+    let mut round = explore();
+    let mut mic = Mic::default();
+    let mut samples = mic.samples(RATE as usize, -68.0, Some(-52.0));
+    samples.extend(mic.samples(RATE as usize, -68.0, Some(-30.0)));
+    round.original.levels = windows(&samples, (RATE * WINDOW_SECONDS) as usize);
+    round.original.samples = Arc::new(samples);
+    let boosted = |boost_tenths| {
+        round.process(Settings {
+            boost_tenths,
+            floor: -64,
+            ..Settings::default()
+        })
+    };
+    let (gentle, strong) = (boosted(100), boosted(400));
+    assert!(gentle.reduction() < MAX_REDUCTION && round.acceptable(&gentle));
+    assert!(strong.reduction() > MAX_REDUCTION && !round.acceptable(&strong));
 }
 
 #[test]
@@ -355,15 +510,9 @@ fn settings_interpolate_in_device_units() {
 
 #[test]
 fn single_distinct_version_goes_directly_to_review() {
-    let mut clip = test_clip(&mut Mic::default());
+    let mut clip = test_clip(&mut Mic::default(), -68.0);
     clip.samples.fill(0.);
-    let levels = Levels {
-        room: -68.,
-        quiet: -52.,
-        normal: -42.,
-        loud: -30.,
-    };
-    let one = Round::explore(clip, levels, Settings::default()).unwrap();
+    let one = Round::explore(clip, LEVELS, Settings::default()).unwrap();
     assert_eq!(one.cards.len(), 1);
     assert_eq!(one.required(), 1);
     assert_eq!(one.advance(&[0]).phase, Phase::Review);
@@ -398,11 +547,13 @@ fn resampling_keeps_the_pause_in_place() {
         samples: vec![0.25; 48000],
         rate: 48000.0,
         pause: 24000..36000,
+        quiet_start: 40000,
         loud_start: 42000,
     };
     let resampled = clip.resample(44100.0);
     assert_eq!(resampled.samples.len(), 44100);
     assert_eq!(resampled.pause, 22050..33075);
+    assert_eq!(resampled.quiet_start, 36750);
     assert_eq!(resampled.loud_start, 38588);
     assert!(resampled.samples.iter().all(|&x| x == 0.25));
 }

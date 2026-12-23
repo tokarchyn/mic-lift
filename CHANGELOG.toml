@@ -1,8 +1,13 @@
 [unreleased]
 new = [
   "Hear yourself, a new card in the window, plays your voice back the way apps hear it. Click Record, say something and pause. With Enhancement on, you hear your settings, and moving the sliders while it plays changes the sound right away. With it off, you hear the Mac microphone as it is. Click Play to hear it again.",
+  "Tune your voice offers a much wider range of boost. Samples go from a gentle lift to the strongest boost your quiet voice needs, in even steps, so you can choose how much you want.",
+  "Tune your voice has a new Short take with three short words, “Bat. Dead. Cap.” Choose Short above the samples to hear what each one does to one-word phrases such as voice commands.",
+  "The Loud take in Tune your voice needs only one brief phrase, about a second of speaking up.",
 ]
 fixes = [
+  "Smart boost opens about four times faster, so the first letter of a short word such as “bat” is no longer much quieter than the rest of it.",
+  "Tune your voice no longer offers samples where the room rushes like wind between your words. It checks the noise in those gaps, even when the room is louder while you speak than while you were silent, and sets Boost threshold above it.",
   "Tune your voice tells you when the source microphone is muted instead of recording silence.",
 ]
 

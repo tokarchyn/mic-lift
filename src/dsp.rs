@@ -208,10 +208,8 @@ impl Processor {
                 2.0
             } else if self.wanted < self.applied_db {
                 32.0
-            } else if self.applied_db < 1.0 {
-                8.0
             } else {
-                25.0
+                6.0
             };
         }
         self.speed = 1.0 / (ms * self.interval as f32);

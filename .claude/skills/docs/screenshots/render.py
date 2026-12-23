@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 REPO = Path(__file__).resolve().parents[4]
-USAGE = "usage: render.py <scratch folder> <voice folder with normal.aiff, soft.aiff, loud.aiff> <output folder>"
+USAGE = "usage: render.py <scratch folder> <voice folder with normal.aiff, short.aiff, soft.aiff, loud.aiff> <output folder>"
 
 MAIN = r'''
 fn main() {
@@ -131,7 +131,7 @@ SETUP = r'''impl Setup {
         for (n, step) in Step::ALL.iter().copied().enumerate() {
             let voice: Vec<f32> = match n {
                 0 => vec![],
-                _ => std::fs::read(format!("{voices}/{}.aiff", ["", "normal", "soft", "loud"][n])).unwrap()[4096..]
+                _ => std::fs::read(format!("{voices}/{}.aiff", ["", "normal", "short", "soft", "loud"][n])).unwrap()[4096..]
                     .chunks_exact(2)
                     .map(|p| i16::from_be_bytes([p[0], p[1]]) as f32 / 32768.)
                     .collect(),
@@ -144,7 +144,7 @@ SETUP = r'''impl Setup {
                         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                         let room = (seed as f32 / 4294967296. - 0.5) * 0.00138;
                         let x = if j < 0 { 0. } else { voice.get(j as usize).copied().unwrap_or(0.) };
-                        x * [0., 0.055, 0.015, 0.27][n] + room
+                        x * [0., 0.055, 0.055, 0.015, 0.27][n] + room
                     })
                     .collect();
                 s.feed(&chunk);

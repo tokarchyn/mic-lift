@@ -159,22 +159,29 @@ window or switch to another microphone.
 Click **Tune your voice…** to find Smart settings for the selected microphone.
 If enhancement is running, your microphone still feeds Mic Lift Enhanced during setup.
 
-1. **Record** a few seconds of room tone, then speak normally, quietly and
-   loudly. Select any take to preview its prompt. **Start recording** guides you
-   through the takes in order. To replace one, select it and click **Record again**.
+1. **Record** five short takes: a few seconds of room tone, your normal voice,
+   three short words with a pause after each, your quiet voice and one brief
+   loud phrase. Select any take to preview its prompt. **Start recording**
+   guides you through the takes in order. To replace one, select it and click **Record again**.
    Mic Lift keeps recordings in memory and discards them when you leave tuning.
-2. **Compare** up to six versions of the same clip. Switch between samples
-   during playback to hear the same moment, or focus on a single section.
+2. **Compare** up to six versions of the same clip, from the gentlest boost to
+   the strongest. Switch between samples during playback to hear the same
+   moment, or focus on a single section. **Short** plays only the short words,
+   to check that one-word phrases such as voice commands come through whole.
    **Settings** hides or shows the numbers. Pick two favorites, then choose
    one sound from those and any distinct settings in between.
 3. **Decide** between your pick and a small adjustment when available.
    Compare the result with the original, then click **Apply** to save it
    for this microphone. **Cancel** leaves your settings unchanged.
 
-Mic Lift tries up to 27 combinations of max boost, boost threshold and
-target loudness. It keeps your rumble and limiter settings, skips near-duplicates,
-and rejects versions that raise steady room noise by more than 6 dB or
-need more than 3 dB of peak limiting. Fewer choices can mean fewer steps.
+Mic Lift tries 11 max boost values. The strongest brings your quiet voice up to
+your target loudness, within 12 to 60 dB, and the gentlest is about a sixth of
+that. For each one, it finds the lowest boost threshold that keeps room noise
+between words from rising more than about 3 dB, even when the room is louder
+while you speak than in the room tone take. It keeps your target loudness,
+rumble and limiter settings, skips near-duplicates, and rejects versions that
+lift the noise more or need more than 3 dB of peak limiting. Fewer choices can
+mean fewer steps.
 
 - **Smart** uses the input level after the optional filter. Below the
   **Boost threshold** (default −55 dBFS), extra gain fades to zero. Boost fades

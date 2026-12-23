@@ -62,7 +62,7 @@
     <td width="50%" valign="top">
       <img src="docs/images/tune.png" width="100%" alt="Tune your voice comparing several samples of the same recording">
       <h3>Tune your voice by ear</h3>
-      Record a moment of silence and your normal, quiet and loud voice. Mic Lift turns them into up to six versions of the same clip, you pick the one that sounds best, and Mic Lift saves it for that microphone.
+      Record a moment of silence, your normal, quiet and loud voice, and a few short words. Mic Lift turns them into up to six versions of the same clip, you pick the one that sounds best, and Mic Lift saves it for that microphone.
     </td>
   </tr>
 </table>

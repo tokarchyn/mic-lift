@@ -3,7 +3,7 @@ use crate::{
     audio::{Player, Recorder},
     devices,
     dsp::Settings,
-    tune::{Feedback, Guide, Phase, Round, Step},
+    tune::{Feedback, Guide, Phase, Round, SECTIONS, Step},
 };
 use objc2_app_kit::NSView;
 use std::{
@@ -118,7 +118,7 @@ impl State {
 
     fn begin(&mut self, step: Step, rate: f64) {
         let guide = self.guide.get_or_insert_with(|| Guide::new(rate));
-        // All four recordings must use the same sample rate.
+        // All recordings must use the same sample rate.
         let step = if guide.rate() != rate {
             *guide = Guide::new(rate);
             Step::Room
@@ -414,7 +414,7 @@ impl Setup {
 
     pub fn section(&self, index: usize) {
         let mut s = self.state.borrow_mut();
-        if index >= 5 || s.section == index {
+        if index >= SECTIONS || s.section == index {
             return;
         }
         let playing = s.playing;
@@ -534,6 +534,15 @@ mod tests {
             assert_eq!(s.active(), Some(step));
             feed(&mut s, sample, 55);
             feed(&mut s, 0.0005, 12);
+            if step == Step::Normal {
+                assert_eq!(s.active(), Some(Step::Short));
+                feed(&mut s, 0.0005, 9);
+                for _ in 0..3 {
+                    feed(&mut s, 0.01, 4);
+                    feed(&mut s, 0.0005, 8);
+                }
+                feed(&mut s, 0.0005, 4);
+            }
         }
         assert_eq!(s.selected(), None);
         let original = s.guide.as_ref().unwrap().test_clip().unwrap();

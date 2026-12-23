@@ -7,6 +7,8 @@ const SIDEBAR: f64 = 172.;
 const CENTER: f64 = (WIDTH + SIDEBAR) / 2.;
 const MID: f64 = 359.;
 const TAKE_WIDTH: f64 = SIDEBAR - 24.;
+const TAKE_HEIGHT: f64 = 46.;
+const TAKE_GAP: f64 = 6.;
 const PRIVACY: &str =
     "Mic Lift keeps recordings in memory and discards them when you leave tuning.";
 
@@ -42,15 +44,17 @@ struct TakeRow {
 impl TakeRow {
     fn new(c: &Canvas, app: &App, step: Step) -> Self {
         let x = MARGIN + 12.;
-        let row = MID + (step as usize as f64 - 1.5) * 57.;
+        let middle = (Step::ALL.len() - 1) as f64 / 2.;
+        let row = MID + (step as usize as f64 - middle) * (TAKE_HEIGHT + TAKE_GAP);
         let fill = c.surface(
-            frame(x, row, TAKE_WIDTH, 51.),
+            frame(x, row, TAKE_WIDTH, TAKE_HEIGHT),
             &accent().colorWithAlphaComponent(0.12),
             9.,
         );
         let glyph = match step {
             Step::Room => "ear",
             Step::Normal => "person.wave.2",
+            Step::Short => "ellipsis.bubble",
             Step::Quiet => "speaker.wave.1",
             Step::Loud => "speaker.wave.3",
         };
@@ -62,7 +66,7 @@ impl TakeRow {
         let button = c.button(app, "", sel!(setupStep:));
         button.setTag(step as isize);
         button.setTransparent(true);
-        c.add(&button, x, row, TAKE_WIDTH, 51.);
+        c.add(&button, x, row, TAKE_WIDTH, TAKE_HEIGHT);
         Self {
             fill,
             icon,
@@ -100,7 +104,7 @@ impl TakeRow {
         if active {
             self.progress.setFrame(frame(
                 MARGIN + 18.,
-                self.row + 24.,
+                self.row + TAKE_HEIGHT / 2. - 2.,
                 (TAKE_WIDTH - 12.) * f64::from(s.feedback.progress),
                 3.,
             ));
@@ -165,7 +169,7 @@ pub(super) struct Recording {
     pub(super) view: Retained<NSView>,
     source: Label,
     mic: Image,
-    rows: [TakeRow; 4],
+    rows: [TakeRow; Step::ALL.len()],
     dot: Surface,
     status: Label,
     room: Image,
@@ -185,7 +189,7 @@ pub(super) struct Recording {
 impl Recording {
     pub(super) fn new(app: &App) -> Self {
         let c = Canvas::new(app.mtm());
-        c.centered("Record four short takes", 148., 23., true);
+        c.centered("Record five short takes", 148., 23., true);
         let source = c.centered("", 179., 12., false);
         source.setTextColor(Some(&secondary()));
         let mic = c.image("mic", 0., 179., 14.);
@@ -295,7 +299,7 @@ impl Recording {
             match feedback.tone {
                 Tone::Warning => (feedback.message, NSColor::systemOrangeColor()),
                 Tone::Danger => (feedback.message, NSColor::systemRedColor()),
-                Tone::Good if feedback.progress >= 1. => {
+                Tone::Good if feedback.progress >= 1. && step != Step::Short => {
                     ("Finish your sentence", NSColor::systemRedColor())
                 }
                 _ => ("Recording", NSColor::systemRedColor()),
