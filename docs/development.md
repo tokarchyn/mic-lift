@@ -78,9 +78,11 @@ Delete `CheckUpdatesAsVersion` to turn the checks off again.
 
 **`./install.sh`** replaces your everyday copy. It builds Mic Lift, quits
 any running copy, installs it as `/Applications/Mic Lift.app` and opens
-it. When no driver is installed or the built one differs, it also asks
-for your password in a macOS dialog and runs the driver installer, which
-restarts Core Audio and briefly cuts all sound on the Mac.
+it. When the driver is missing or its `CFBundleVersion` is lower than the
+built one’s, it also asks for your password in a macOS dialog and runs the
+driver installer, which restarts Core Audio and briefly cuts all sound on
+the Mac. To try a driver change without raising the version, open
+`build/Mic Lift.app/Contents/Resources/Mic Lift Enhanced.pkg` yourself.
 
 ## Mic Lift Enhanced
 

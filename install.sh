@@ -22,10 +22,11 @@ fi
 rm -rf "$target"
 ditto "$build" "$target"
 
-cdhash() {
-    codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+driver_version() {
+    info="$1/Mic Lift Enhanced.driver/Contents/Info.plist"
+    if [ -f "$info" ]; then plutil -extract CFBundleVersion raw "$info"; else echo 0; fi
 }
-if [ "$(cdhash "build/driver/Mic Lift Enhanced.driver")" != "$(cdhash "/Library/Audio/Plug-Ins/HAL/Mic Lift Enhanced.driver")" ]; then
+if [ "$(driver_version /Library/Audio/Plug-Ins/HAL)" -lt "$(driver_version build/driver)" ]; then
     echo "Installing the Mic Lift Enhanced microphone. Enter your password in the macOS dialog."
     package="$target/Contents/Resources/Mic Lift Enhanced.pkg"
     osascript -e "do shell script \"/usr/sbin/installer -pkg \" & quoted form of \"$package\" & \" -target /\" with prompt \"Mic Lift is installing the Mic Lift Enhanced microphone.\" with administrator privileges" >/dev/null ||
