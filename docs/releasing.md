@@ -19,6 +19,8 @@ fixes = ["A problem that no longer happens."]
 - A version looks like `1.5` or `1.5.1` and is higher than the one below it.
 - `new` and `fixes` are lists of sentences. Either can be left out, but
   not both.
+- For sub points, write the change as a `"""` string and start each further
+  line with two spaces and a dash.
 - The release notes list `new` under **What’s new** and `fixes` under
   **Fixes**, then add the install steps from `.github/changelog.py`.
 
