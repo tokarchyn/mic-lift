@@ -165,20 +165,55 @@ fn name(s: &State) -> &'static str {
 }
 
 #[test]
-fn a_recording_stays_until_apps_hear_another_microphone() {
+fn a_recording_stays_when_its_microphone_goes_away_or_comes_back() {
     let mut s = reviewed();
     s.profile.floor = -62;
-    for heard in [None, Some(1), Some(1)] {
+    for heard in [None, Some(1), Some(1), None, Some(2)] {
         s.message = "Muted".into();
         let changed = s.heard != heard;
         s.follow(heard);
         assert_eq!(s.message.is_empty(), changed);
         assert!(s.take.is_some());
     }
-    s.follow(Some(2));
-    assert!(s.take.is_none() && s.clip.is_empty());
-    assert_eq!(s.takes, 1);
-    assert_eq!(s.profile.floor, -62);
+    assert_eq!((s.takes, s.profile.floor), (1, -62));
+}
+
+#[test]
+fn every_microphone_brings_its_own_recording() {
+    let mut s = reviewed();
+    let clip = s.clip.to_vec();
+    let load = |s: &mut State, source, clip| {
+        s.load(Some(source), Profile::default(), Library::default(), clip);
+        s.follow(Some(source.len() as u32));
+    };
+    s.message = "Muted".into();
+    load(&mut s, "new", None);
+    assert!(s.take.is_none() && s.clip.is_empty() && s.message.is_empty());
+    assert_eq!(s.focus, None);
+
+    let taken = s.takes;
+    load(&mut s, "used before", Some(clip.clone()));
+    assert_eq!(*s.clip, clip);
+    assert_eq!(s.takes, taken + 1, "the strip is drawn again");
+    assert!(!s.is_playing() && s.glide.is_none(), "nothing plays by itself");
+    assert_eq!(kind(&s, s.focus), Some(Kind::Quiet));
+    assert_eq!(s.cue, 0);
+    assert_eq!(s.source.as_deref(), Some("used before"));
+}
+
+#[test]
+fn closing_the_window_keeps_the_recording_but_ends_what_was_going_on() {
+    let mut s = reviewed();
+    let clip = s.clip.clone();
+    s.listen(true);
+    s.message = "Muted".into();
+    tune_now(&mut s);
+    s.rest();
+    assert!(Arc::ptr_eq(&s.clip, &clip) && s.take.is_some());
+    assert!(!s.original && s.message.is_empty() && s.tuned_at.is_none());
+    assert_eq!(kind(&s, s.focus), Some(Kind::Quiet));
+    tune_now(&mut s);
+    assert!(s.view().is_some());
 }
 
 #[test]
@@ -230,7 +265,8 @@ fn tuning_changes_every_setting_and_one_undo_takes_it_back() {
     assert_eq!(s.profile, odd);
     assert_ne!(name(&s), "Tuned to your voice");
 
-    s.load(Profile::default(), Library::default());
+    let clip = s.clip.to_vec();
+    s.load(None, Profile::default(), Library::default(), Some(clip));
     tune_now(&mut s);
     assert_eq!(s.profile, tuned);
     tune_now(&mut s);
@@ -420,7 +456,7 @@ fn the_button_cheers_only_for_tuning_that_worked_and_stops_when_you_move_on() {
 fn closing_the_window_keeps_profiles_and_undo() {
     let mut s = on_desk();
     s.change(threshold(-61.), Grip::Fresh, None);
-    s.forget();
+    s.rest();
     assert_eq!(title(&s), "Desk — Edited");
     s.step_history(false, None);
     assert_eq!(title(&s), "Desk");
@@ -434,7 +470,7 @@ fn time_away_from_a_microphone_is_not_time_used() {
     s.bank();
     assert_eq!(s.library.used, 7);
     let library = s.library.clone();
-    s.load(threshold(-61.), library);
+    s.load(None, threshold(-61.), library, None);
     wait(&mut s, 4);
     s.change(threshold(-62.), Grip::Fresh, None);
     assert_eq!(s.library.earlier[0].used, 11);

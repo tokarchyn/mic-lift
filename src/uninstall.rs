@@ -2,6 +2,7 @@ use crate::{
     App,
     driver::{self, Progress},
     page::{Actions, Page, Step, Words},
+    recordings,
 };
 use objc2::sel;
 use objc2_app_kit::{NSColor, NSView};
@@ -40,7 +41,7 @@ fn words(screen: Screen) -> Words {
     match screen {
         Screen::Confirm => Words {
             title: "Uninstall Mic Lift",
-            text: "Removes Mic Lift, the Mic Lift Enhanced virtual microphone, your settings and Open at Login. Muted microphones turn back on.",
+            text: "Removes Mic Lift, Mic Lift Enhanced, your settings, recordings and Open at Login. Muted microphones turn back on.",
             action: "Uninstall…",
             next_steps: true,
             waiting: false,
@@ -164,6 +165,7 @@ pub fn forget_settings() {
         let file = Path::new(&home).join(format!("Library/Preferences/{id}.plist"));
         let _ = std::fs::remove_file(file);
     }
+    recordings::forget();
     let _ = Command::new("/usr/bin/tccutil")
         .args(["reset", "Microphone", &id.to_string()])
         .stdout(Stdio::null())

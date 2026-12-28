@@ -584,7 +584,7 @@ impl Panel {
 
     pub fn close(&self) {
         self.hear.list.close();
-        self.hear.discard();
+        self.hear.rest();
         self.configuring.set(false);
         if !self.configuration.isHidden() {
             self.show_page(true, false);
@@ -648,9 +648,9 @@ impl Panel {
 
     fn load(&self, uid: Option<String>) {
         let (profile, library) = store::load(uid.as_deref());
-        self.source_uid.replace(uid);
         self.saved.set(None);
-        self.hear.load(profile, library);
+        self.hear.load(uid.as_deref(), profile, library);
+        self.source_uid.replace(uid);
         self.save();
     }
 

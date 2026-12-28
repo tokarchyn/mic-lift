@@ -14,6 +14,7 @@ mod page;
 mod panel;
 mod plate;
 mod profile;
+mod recordings;
 mod shortcut;
 mod store;
 mod stream;

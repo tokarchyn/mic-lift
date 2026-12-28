@@ -144,7 +144,7 @@ HEAR = r'''impl Hear {
             clip.extend(voice.iter().map(|x| x * level / rms + room()));
             clip.extend((0..44000).map(|_| room()));
         }
-        self.load(Profile::default(), Library::default());
+        self.load(None, Profile::default(), Library::default());
         self.act(|s| {
             s.live = true;
             s.take = Some(Take::new(&clip, s.profile));

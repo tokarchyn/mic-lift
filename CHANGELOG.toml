@@ -2,6 +2,7 @@
 new = [
   "The main window is smaller, and Configure enhancement has a page of its own. Record up to 15 seconds from the source microphone and see your voice as a graph, with your microphone in grey, what Mic Lift adds in blue and what the limiter takes off in orange. Ceiling, Target and Threshold are lines you drag on it.",
   "Tune automatically fits every setting to your recording in one click and says what changed or what holds it back. It replaces the Tune your voice pages. Undo changes, beside it, goes back to the profile you started from.",
+  "Record once and keep using it. Mic Lift saves the last recording of each source microphone on your Mac and opens it the next time, so you don’t have to record again to adjust the sound.",
   "Mic Lift splits your recording into normal, quiet and loud parts and the room between them. Click one to loop it and hear your changes as you adjust.",
   "A line under the graph says how much Mic Lift adds to each part and why, and points to the setting that decided it.",
   "Name the enhancement settings you like as profiles and switch between them from the window or the menu bar. Every source microphone has its own, and you can copy them from one to another. Default brings back Mic Lift’s own settings.",

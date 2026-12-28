@@ -21,6 +21,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Mic Lift listens to the microphone you choose to boost your voice into Mic Lift Enhanced and to record takes while you tune it. No audio is saved.</string>
+	<string>Mic Lift listens to the microphone you choose to boost your voice into Mic Lift Enhanced and to record you when you click Record. Your last recording stays on this Mac.</string>
 </dict>
 </plist>

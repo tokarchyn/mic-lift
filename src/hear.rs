@@ -15,6 +15,7 @@ use crate::{
     library::{Base, Kind, Library, Row},
     plate::Cheer,
     profile::{Level, Profile},
+    recordings,
     store::Shelf,
 };
 use analysis::{Analysis, MS, Segment, Speech, segments};
@@ -34,8 +35,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RATE: f64 = 48000.;
-const WINDOW_SECONDS: f64 = 0.05;
+pub const RATE: f64 = 48000.;
+pub const WINDOW_SECONDS: f64 = 0.05;
 const SETTLE_WINDOWS: usize = 5;
 const SPEECH_WINDOWS: usize = 6;
 const QUIET_WINDOWS: usize = 4;
@@ -46,7 +47,7 @@ const QUIETEST_ROOM: f32 = -70.;
 const END_PAUSE: f64 = 1.2;
 const NOTICE_WINDOWS: usize = 8;
 const LEAD_IN: f64 = 0.8;
-const MAX_SECONDS: f64 = 15.;
+pub const MAX_SECONDS: f64 = 15.;
 const SILENT_SECONDS: f64 = 8.;
 const LOOP_LEAD: usize = 60;
 const STEP: isize = 50;
@@ -317,6 +318,7 @@ struct State {
     heard: Option<u32>,
     mic: Option<u32>,
     live: bool,
+    source: Option<String>,
     clip: Arc<Vec<f32>>,
     take: Option<Take>,
     takes: usize,
@@ -374,11 +376,14 @@ impl State {
         (self.position() / MS).min(last)
     }
 
-    fn forget(&mut self) {
+    fn rest(&mut self) {
         *self = Self {
             heard: self.heard,
             mic: self.mic,
             live: self.live,
+            source: self.source.take(),
+            clip: std::mem::take(&mut self.clip),
+            take: self.take.take(),
             profile: self.profile,
             library: std::mem::take(&mut self.library),
             since: self.since,
@@ -386,6 +391,7 @@ impl State {
             takes: self.takes,
             ..Self::default()
         };
+        self.focus = self.furthest();
     }
 
     fn follow(&mut self, heard: Option<u32>) {
@@ -396,16 +402,35 @@ impl State {
         self.message.clear();
         if heard.is_some() && self.mic != heard {
             self.mic = heard;
-            self.forget();
+            self.rest();
         }
     }
 
-    fn load(&mut self, profile: Profile, library: Library) {
+    fn load(
+        &mut self,
+        source: Option<&str>,
+        profile: Profile,
+        library: Library,
+        clip: Option<Vec<f32>>,
+    ) {
+        self.take = None;
+        self.clip = Arc::default();
+        self.rest();
+        self.source = source.map(Into::into);
         self.library = library;
         self.since = Some(Instant::now());
         self.adopt(profile, None);
         self.history = History::default();
-        self.job = None;
+        if let Some(clip) = clip {
+            self.hold(clip);
+            self.focus = self.furthest();
+        }
+    }
+
+    fn hold(&mut self, clip: Vec<f32>) {
+        self.clip = Arc::new(clip);
+        self.take = Some(Take::new(&self.clip, self.profile));
+        self.takes += 1;
     }
 
     fn origin(&self) -> Origin {
@@ -706,12 +731,10 @@ impl State {
     }
 
     fn finish(&mut self, clip: Vec<f32>, rise: Option<Duration>) {
-        self.clip = Arc::new(clip);
-        let take = Take::new(&self.clip, self.profile);
-        let flat = take.picture.before_boost();
-        self.take = Some(take);
-        self.takes += 1;
-        self.glide(flat, rise);
+        self.hold(clip);
+        if let Some(take) = &self.take {
+            self.glide(take.picture.before_boost(), rise);
+        }
         self.job = None;
         self.original = false;
         self.play_all();
@@ -814,8 +837,9 @@ impl Hear {
         self.render();
     }
 
-    pub fn load(&self, profile: Profile, library: Library) {
-        self.act(|s| s.load(profile, library));
+    pub fn load(&self, source: Option<&str>, profile: Profile, library: Library) {
+        let clip = source.and_then(recordings::read);
+        self.act(|s| s.load(source, profile, library, clip));
     }
 
     pub fn library(&self) -> Library {
@@ -888,9 +912,9 @@ impl Hear {
         });
     }
 
-    pub fn discard(&self) {
+    pub fn rest(&self) {
         self.ui.auto_stop.setState(0);
-        self.act(State::forget);
+        self.act(State::rest);
     }
 
     pub fn follow(&self, heard: Option<u32>) {
@@ -1046,6 +1070,9 @@ impl Hear {
                         s.fail("That was too short. Record for a little longer.");
                     } else {
                         s.finish(recording.clip(auto_stop), motion(RISE));
+                        if let Some(source) = &s.source {
+                            recordings::keep(source, &s.clip);
+                        }
                     }
                 }
             }

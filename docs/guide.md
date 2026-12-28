@@ -147,9 +147,13 @@ pauses. Select **Stop after a pause** to finish by itself after 1.2 seconds
 of quiet.
 
 Playback goes to the Mac’s sound output. On a call, use headphones to keep
-the microphone from picking it up. **Record again** replaces the recording.
-Going back keeps it. Closing the window or choosing another source
-microphone clears it. Recordings stay in memory and are never saved.
+the microphone from picking it up.
+
+You only need to record once. Mic Lift keeps the last recording of each source
+microphone and opens it the next time, also after you quit. **Record again**
+replaces it. Recordings are sound files in
+`~/Library/Application Support/Mic Lift/Recordings` that only your Mac user
+account can open. Mic Lift doesn’t send them anywhere.
 
 ### Tune automatically
 
@@ -350,10 +354,10 @@ sudo killall coreaudiod
 Choose **Uninstall Mic Lift…** in the menu bar. A page in the window says
 what will be removed. Click **Uninstall…** and enter your password. Mic
 Lift then turns muted microphones back on, switches the Mac microphone
-back to the source microphone, removes Mic Lift Enhanced, your settings,
-Open at Login and microphone access, moves itself to the Trash and quits.
-Mac audio restarts a few seconds later. If you cancel the password
-prompt, nothing is removed.
+back to the source microphone, removes Mic Lift Enhanced, your settings and
+recordings, Open at Login and microphone access, moves itself to the Trash
+and quits. Mac audio restarts a few seconds later. If you cancel the
+password prompt, nothing is removed.
 
 If you already dragged Mic Lift to the Trash, remove Mic Lift Enhanced
 with:
@@ -366,3 +370,6 @@ sudo killall coreaudiod
 
 If you installed Mic Lift 1.5.1 or earlier, also run
 `sudo pkgutil --forget io.github.tokarchyn.miclift.pkg`.
+
+To remove your recordings too, delete the `Mic Lift` folder in
+`~/Library/Application Support`.
