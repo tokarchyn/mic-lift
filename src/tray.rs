@@ -2,6 +2,7 @@ use crate::{
     App, icon,
     library::{Kind, Row},
     mute::Report,
+    panel::BYPASSED,
 };
 use objc2::{
     MainThreadOnly,
@@ -31,6 +32,7 @@ pub struct Tray {
     pub sources: Retained<NSMenu>,
     profile: Retained<NSMenuItem>,
     profiles: Retained<NSMenu>,
+    microphone: Retained<NSMenuItem>,
     pub microphones: Retained<NSMenu>,
     pub ignored: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
@@ -140,7 +142,8 @@ impl Tray {
         profile.setSubmenu(Some(&profiles));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let microphones = NSMenu::new(mtm);
-        add("Mac Microphone", None, ns_string!("mic")).setSubmenu(Some(&microphones));
+        let microphone = add("Mac Microphone", None, ns_string!("mic"));
+        microphone.setSubmenu(Some(&microphones));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login = add("Open at Login", Some(sel!(login:)), ns_string!("power"));
         add(
@@ -173,6 +176,7 @@ impl Tray {
             sources,
             profile,
             profiles,
+            microphone,
             microphones,
             ignored,
             login,
@@ -202,6 +206,18 @@ impl Tray {
         self.message.replace(message.to_string());
         self.live.set(live);
         self.draw();
+    }
+
+    pub fn show_bypassed(&self, bypassed: bool) {
+        let (image, tip) = if bypassed {
+            ("exclamationmark.triangle", Some(BYPASSED))
+        } else {
+            ("mic", None)
+        };
+        self.microphone
+            .setImage(symbol(&NSString::from_str(image)).as_deref());
+        self.microphone
+            .setToolTip(tip.map(NSString::from_str).as_deref());
     }
 
     pub fn show_switch(&self, off: bool, report: Report) {

@@ -51,6 +51,7 @@ use tray::Tray;
 use uninstall::Uninstall;
 
 const HOLD_INTERVAL: f64 = 2.0;
+const BYPASSED_DELAY: f64 = 0.25;
 const SECOND_LOOK: f64 = 0.5;
 
 #[derive(Default)]
@@ -257,6 +258,11 @@ define_class!(
                 alert.runModal();
             }
             self.show_microphones();
+        }
+
+        #[unsafe(method(confirmBypassed:))]
+        fn confirm_bypassed(&self, _: &NSTimer) {
+            self.show_bypassed(self.is_bypassed());
         }
 
         #[unsafe(method(source:))]
@@ -838,6 +844,27 @@ impl App {
         }
         self.panel().hear.follow(source_microphone());
         self.sync_monitor();
+        self.sync_bypassed();
+    }
+
+    fn is_bypassed(&self) -> bool {
+        let enhanced = devices::enhanced();
+        self.ivars().pipe.borrow().is_some()
+            && enhanced.is_some()
+            && devices::system_microphone() != enhanced
+    }
+
+    fn sync_bypassed(&self) {
+        if self.is_bypassed() {
+            self.timer(BYPASSED_DELAY, sel!(confirmBypassed:), false);
+        } else {
+            self.show_bypassed(false);
+        }
+    }
+
+    fn show_bypassed(&self, bypassed: bool) {
+        self.panel().show_bypassed(bypassed);
+        self.tray().show_bypassed(bypassed);
     }
 
     fn show_picker(
@@ -1186,6 +1213,7 @@ impl App {
         self.panel().set_status(&text, live, on, pending);
         self.panel().hear.follow(source_microphone());
         self.tray().update(&text, live, on, pending);
+        self.sync_bypassed();
     }
 
     fn sync_refresh(&self) {

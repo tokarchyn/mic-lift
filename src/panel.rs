@@ -1,6 +1,6 @@
 use crate::{
     App,
-    canvas::Canvas,
+    canvas::{Canvas, symbol},
     dsp::Settings,
     hear::{Bar, Hear, Review},
     library::Library,
@@ -32,6 +32,8 @@ const HOME_HEIGHT: f64 = 604.;
 const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
+const MICROPHONE_ROW: f64 = 356.;
+pub const BYPASSED: &str = "Choose Mic Lift Enhanced so apps can hear your enhanced voice";
 
 fn configuration_height(ideal: f64, available: f64) -> f64 {
     ideal.min(available - 16.).max(HEIGHT)
@@ -147,6 +149,8 @@ pub struct Panel {
     listening: RefCell<String>,
     pub source: Retained<NSPopUpButton>,
     pub microphone: Retained<NSPopUpButton>,
+    microphone_name: Label,
+    bypassed: Retained<NSView>,
     shortcut: Retained<NSButton>,
     pub ignored: Retained<NSPopUpButton>,
     input: Meter,
@@ -419,11 +423,44 @@ impl Panel {
         )));
 
         group(&home, 330., 382.);
-        heading(&home, "Mac microphone", ns_string!("mic"), 356.);
-        let microphone = picker("Mac microphone", 356., 345., false);
+        let microphone_name = heading(
+            &home,
+            "Mac microphone",
+            ns_string!("mic"),
+            MICROPHONE_ROW,
+        );
+        let microphone = picker("Mac microphone", MICROPHONE_ROW, 345., false);
         microphone.setToolTip(Some(ns_string!(
             "Sets the default microphone for apps on this Mac."
         )));
+        let bypassed = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        let orange = NSColor::systemOrangeColor();
+        let note = NSTextField::labelWithString(&NSString::from_str(BYPASSED), mtm);
+        note.setFont(Some(&NSFont::systemFontOfSize(12.)));
+        note.setTextColor(Some(&orange));
+        note.sizeToFit();
+        let size = note.frame().size;
+        note.setFrameOrigin(NSPoint::new(17., 0.));
+        bypassed.addSubview(&note);
+        if let Some(image) = symbol("exclamationmark.triangle.fill") {
+            let icon = NSImageView::imageViewWithImage(&image, mtm);
+            icon.setSymbolConfiguration(Some(
+                &NSImageSymbolConfiguration::configurationWithPointSize_weight(12., unsafe {
+                    NSFontWeightMedium
+                }),
+            ));
+            icon.setContentTintColor(Some(&orange));
+            icon.setFrame(rect(0., (size.height - 14.) / 2., 15., 14.));
+            bypassed.addSubview(&icon);
+        }
+        bypassed.setHidden(true);
+        home.add(
+            &bypassed,
+            LEFT + 2.,
+            MICROPHONE_ROW + 10.,
+            17. + size.width,
+            size.height,
+        );
 
         group(&home, 394., 584.);
         heading(&home, "Enhancement", ns_string!("sparkles"), 420.);
@@ -480,7 +517,7 @@ impl Panel {
         configure.setImagePosition(NSCellImagePosition::ImageRight);
         configure.setImageHugsTitle(false);
         configure.setAlignment(NSTextAlignment::Left);
-        configure.setImage(crate::canvas::symbol("chevron.right").as_deref());
+        configure.setImage(symbol("chevron.right").as_deref());
         configure.setToolTip(Some(ns_string!(
             "Record your voice, compare playback and adjust the sound."
         )));
@@ -504,6 +541,8 @@ impl Panel {
             listening: RefCell::default(),
             source,
             microphone,
+            microphone_name,
+            bypassed,
             shortcut,
             ignored,
             input,
@@ -693,6 +732,19 @@ impl Panel {
         self.wave.clear_peaks();
         self.activity.setHidden(true);
         self.hint.setHidden(false);
+    }
+
+    pub fn show_bypassed(&self, bypassed: bool) {
+        if self.bypassed.isHidden() != bypassed {
+            return;
+        }
+        self.bypassed.setHidden(!bypassed);
+        let lift = if bypassed { 9. } else { -9. };
+        for view in [&*self.microphone_name as &NSView, &self.microphone] {
+            let mut origin = view.frame().origin;
+            origin.y += lift;
+            view.setFrameOrigin(origin);
+        }
     }
 
     pub fn show_mute(&self, off: bool, caveat: Option<&str>) {

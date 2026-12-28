@@ -115,6 +115,12 @@ the Mac microphone back to the source microphone, because Mic Lift Enhanced
 is silent without Mic Lift. Muting and unmuting never switch microphones.
 Audio stays on the Mac.
 
+If another microphone becomes the Mac microphone while enhancement is live,
+a warning appears under **Mac microphone** in the window and beside
+**Mac Microphone** in the menu bar. Apps that use the default microphone then
+hear that one without enhancement. Choose **Mic Lift Enhanced** to fix this.
+Apps where you chose Mic Lift Enhanced yourself aren’t affected.
+
 Open **Configure enhancement…** to record yourself and adjust the sound.
 
 ## Source microphone
