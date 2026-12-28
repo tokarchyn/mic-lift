@@ -1,16 +1,21 @@
-[unreleased]
+[[release]]
+version = "1.10"
 new = [
-  "The main window is smaller, and Configure enhancement has a page of its own. Record up to 15 seconds from the source microphone and see your voice as a graph, with your microphone in grey, what Mic Lift adds in blue and what the limiter takes off in orange. Ceiling, Target and Threshold are lines you drag on it.",
-  "Tune automatically fits every setting to your recording in one click and says what changed or what holds it back. It replaces the Tune your voice pages. Undo changes, beside it, goes back to the profile you started from.",
-  "Record once and keep using it. Mic Lift saves the last recording of each source microphone on your Mac and opens it the next time, so you don’t have to record again to adjust the sound.",
-  "Mic Lift splits your recording into normal, quiet and loud parts and the room between them. Click one to loop it and hear your changes as you adjust.",
-  "A line under the graph says how much Mic Lift adds to each part and why, and points to the setting that decided it.",
-  "Name the enhancement settings you like as profiles and switch between them from the window or the menu bar. Every source microphone has its own, and you can copy them from one to another. Default brings back Mic Lift’s own settings.",
-  "Go back to settings you never saved. When you move on to other settings, Mic Lift keeps the ones you were using under Earlier in the profile list, with the date and how long you used them.",
-  "Compare profiles by ear. Record yourself, open the profile list and click Play, then choose a row to hear it on your recording.",
-  "Undo and redo changes to your settings with ⌘Z and ⇧⌘Z, including switching profiles and tuning.",
-  "Mic Lift warns you when enhancement is on but the Mac microphone isn’t Mic Lift Enhanced, so apps may not hear your enhanced voice.",
-  "Manual is now called Fixed.",
+  """**Configure enhancement** is a new page for adjusting your sound. It replaces Hear yourself and Tune your voice.
+  - Record yourself and see your microphone, the boost and the limiter on a graph.
+  - Drag Ceiling, Target and Threshold on the graph.
+  - Click **Tune automatically** to fit every setting to your recording.
+  - Loop the normal, quiet or loud part and hear changes as you make them.
+  - Read why each part gets the boost it does.""",
+  """**Profiles** keep the settings you like, separately for each source microphone.
+  - Switch between them in the window or the menu bar, or copy them from another microphone.
+  - Find settings you didn’t save under **Earlier**.
+  - Play your recording while you switch, to compare them by ear.
+  - Choose **Default** to go back to Mic Lift’s own settings. It replaces Reset.""",
+  "**Record once.** Mic Lift keeps your last recording for each source microphone. It stays on your Mac, and uninstalling removes it.",
+  "**Undo and redo** changes with ⌘Z and ⇧⌘Z. **Undo changes** goes back to your profile.",
+  "**A new warning** tells you when enhancement is on but the Mac microphone isn’t Mic Lift Enhanced, so apps may not hear your enhanced voice.",
+  "The main window is smaller, and Manual is now called Fixed.",
 ]
 
 [[release]]
