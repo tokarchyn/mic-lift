@@ -65,6 +65,7 @@ struct State {
     asking: Cell<bool>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     ticker: RefCell<Option<Retained<NSTimer>>>,
+    playhead: RefCell<Option<Retained<NSTimer>>>,
     microphones_listener: RefCell<Option<Listener>>,
     restart_listener: OnceCell<Listener>,
     watched: RefCell<HashMap<u32, Listener>>,
@@ -133,7 +134,7 @@ define_class!(
             if self.ivars().recording.get() {
                 self.use_shortcut();
             }
-            self.panel().hear.discard();
+            self.panel().close();
             self.leave_setup();
             if !self.install_page().is_waiting() {
                 self.leave_install();
@@ -248,6 +249,38 @@ define_class!(
         fn adjust(&self, _: &AnyObject) {
             self.panel().adjust();
             self.apply();
+        }
+
+        #[unsafe(method(toggleConfiguration:))]
+        fn toggle_configuration(&self, _: &AnyObject) {
+            if self.ivars().recording.get() {
+                self.use_shortcut();
+            }
+            self.panel().toggle_configuration();
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(hearListen:))]
+        fn hear_listen(&self, _: &AnyObject) {
+            self.panel().hear.listen();
+        }
+
+        #[unsafe(method(hearZoom:))]
+        fn hear_zoom(&self, _: &AnyObject) {
+            self.panel().hear.zoom();
+        }
+
+        #[unsafe(method(hearSeek:))]
+        fn hear_seek(&self, graph: &hear::Graph) {
+            let (position, released) = graph.selection();
+            self.panel().hear.seek(position, released);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(hearOverview:))]
+        fn hear_overview(&self, wave: &Waveform) {
+            self.panel().hear.seek_overview(wave);
+            self.sync_ticker();
         }
 
         #[unsafe(method(hearRecord:))]
@@ -403,6 +436,11 @@ define_class!(
                 self.apply();
                 self.leave_setup();
             }
+        }
+
+        #[unsafe(method(trackPlayback:))]
+        fn track_playback(&self, _: &NSTimer) {
+            self.panel().hear.track();
         }
 
         #[unsafe(method(tick:))]
@@ -729,6 +767,14 @@ impl App {
     }
 
     fn sync_ticker(&self) {
+        // Only the recording playhead needs display-rate updates. Keep
+        // device polling and recording on their existing slower timer.
+        let mut playhead = self.ivars().playhead.borrow_mut();
+        if self.panel().hear.graph_playing() {
+            playhead.get_or_insert_with(|| self.timer(1. / 60., sel!(trackPlayback:), true));
+        } else if let Some(timer) = playhead.take() {
+            timer.invalidate();
+        }
         let mut ticker = self.ivars().ticker.borrow_mut();
         if self.setup().busy() || self.panel().hear.busy() {
             ticker.get_or_insert_with(|| self.repeating(sel!(tick:)));

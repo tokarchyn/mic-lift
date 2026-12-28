@@ -1,8 +1,8 @@
 use crate::{
     App,
-    canvas::set_icon,
+    canvas::{Canvas, set_icon},
     dsp::Settings,
-    hear::{Controls, Hear, STATUS_HEIGHT},
+    hear::{Hear, Review},
     help::{Help, Topic},
     stream::Levels,
     waveform::Waveform,
@@ -88,16 +88,14 @@ pub const HEIGHT: f64 = 624.;
 pub const MARGIN: f64 = 28.;
 pub const FOOTER_HEIGHT: f64 = 72.;
 pub const FOOTER_ROW: f64 = HEIGHT - FOOTER_HEIGHT / 2.;
-const HOME_HEIGHT: f64 = 828.;
+const HOME_HEIGHT: f64 = 604.;
+const MAX_CONFIG_HEIGHT: f64 = 828.;
+const SETTINGS_HEIGHT: f64 = 264.;
 const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
-const SETTING_ROWS: [f64; 3] = [613., 660., 707.];
-const ENHANCEMENT_END: f64 = 742.;
-const HEAR_CARD: [f64; 3] = [754., 780., 806.];
-
-fn home_y(height: f64, row: f64) -> f64 {
-    ((HOME_HEIGHT - row) * (height - 40.) / (HOME_HEIGHT - 40.)).round()
+fn configuration_height(available: f64) -> f64 {
+    (available - 16.).clamp(HEIGHT, MAX_CONFIG_HEIGHT)
 }
 
 pub fn accent() -> Retained<NSColor> {
@@ -208,6 +206,11 @@ pub struct Panel {
     window: Retained<NSWindow>,
     root: Retained<NSView>,
     home: Retained<NSView>,
+    configuration: Retained<NSView>,
+    configuring: Cell<bool>,
+    preview_wave: Retained<Waveform>,
+    live_switch: Retained<NSSwitch>,
+    impact: Label,
     status: Label,
     enhancement: Retained<NSSwitch>,
     mute: Retained<NSSwitch>,
@@ -250,10 +253,10 @@ impl Panel {
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::FullSizeContentView;
-        let height = NSScreen::mainScreen(mtm).map_or(HEIGHT, |screen| {
-            (screen.visibleFrame().size.height - 16.).clamp(HEIGHT, HOME_HEIGHT)
+        let config_height = NSScreen::mainScreen(mtm).map_or(HEIGHT, |screen| {
+            configuration_height(screen.visibleFrame().size.height)
         });
-        let bounds = rect(0., 0., WIDTH, height);
+        let bounds = rect(0., 0., WIDTH, HOME_HEIGHT);
         // The delegate retains the window when it is closed from the title bar.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -285,10 +288,10 @@ impl Panel {
         window.setContentView(Some(&root));
         window.layoutIfNeeded();
         let title_row = title_row(&root);
-        // Anchor the shared title to the top when switching to the shorter tuning page.
+        // Anchor the shared title to the top as the window changes height.
         let header = NSView::initWithFrame(
             NSView::alloc(mtm),
-            rect(0., height - 2. * title_row, WIDTH, 2. * title_row),
+            rect(0., HOME_HEIGHT - 2. * title_row, WIDTH, 2. * title_row),
         );
         header.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         root.addSubview(&header);
@@ -319,47 +322,52 @@ impl Panel {
         mark.setFrame(rect(x, title_row - 9., 18., 18.));
         header.addSubview(&mark);
 
-        let view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
-        root.addSubview(&view);
-        // Keep native controls and type at their normal sizes. Only the vertical
-        // spacing and waveform shrink on displays with less available height.
-        let y = |row| home_y(height, row);
-        let add = |item: &NSView, x, row, w, h| {
-            item.setFrame(rect(x, y(row) - h * 0.5, w, h));
-            view.addSubview(item);
-        };
-        let group = |top, bottom| {
-            surface(
-                &view,
-                rect(MARGIN, y(bottom), WIDTH - 2. * MARGIN, y(top) - y(bottom)),
+        let home = Canvas::with_height(mtm, HOME_HEIGHT);
+        let config = Canvas::with_height(mtm, config_height);
+        // Keep navigation and the title bar together throughout the native resize.
+        home.view
+            .setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        config
+            .view
+            .setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        config
+            .view
+            .setFrameOrigin(NSPoint::new(0., HOME_HEIGHT - config_height));
+        config.view.setHidden(true);
+        root.addSubview(&home.view);
+        root.addSubview(&config.view);
+        let y = |row| HOME_HEIGHT - row;
+        let group = |page: &Canvas, top, bottom| {
+            page.surface(
+                rect(
+                    MARGIN,
+                    page.view.bounds().size.height - bottom,
+                    WIDTH - 2. * MARGIN,
+                    bottom - top,
+                ),
                 &card(),
                 12.,
             );
         };
-        let divider = |row| {
-            surface(&view, rect(LEFT, y(row), RIGHT - LEFT, 1.), &rule, 0.);
+        let divider = |page: &Canvas, row| {
+            page.surface(
+                rect(LEFT, page.view.bounds().size.height - row, RIGHT - LEFT, 1.),
+                &rule,
+                0.,
+            );
         };
-        let label = |text: &str, x, row, w, size: f64, bold| {
-            let item = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-            let weight = if bold {
-                unsafe { NSFontWeightSemibold }
-            } else {
-                unsafe { NSFontWeightRegular }
-            };
-            item.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
+        let label = |page: &Canvas, text: &str, x, row, w, size, bold| {
+            let item = page.label(text, x, row, w, size, bold);
             let color = if bold {
                 NSColor::labelColor()
             } else {
                 secondary()
             };
             item.setTextColor(Some(&color));
-            item.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-            let h = item.fittingSize().height;
-            add(&item, x, row, w, h);
             item
         };
-        let readout = |end, row, w| {
-            let field = label("—", end - w, row, w, 12., false);
+        let readout = |page: &Canvas, end, row, w| {
+            let field = label(page, "—", end - w, row, w, 12., false);
             field.setAlignment(NSTextAlignment::Right);
             field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
                 12.,
@@ -368,17 +376,17 @@ impl Panel {
             field.setTextColor(Some(&NSColor::labelColor()));
             field
         };
-        let heading = |text, symbol: &NSString, row| {
+        let heading = |page: &Canvas, text, symbol: &NSString, row| {
             if let Some(image) =
                 NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None)
             {
                 let icon = NSImageView::imageViewWithImage(&image, mtm);
                 icon.setContentTintColor(Some(&accent()));
-                add(&icon, LEFT - 30., row, 19., 19.);
+                page.add(&icon, LEFT - 30., row, 19., 19.);
             }
-            label(text, LEFT, row, 228., 14., true);
+            label(page, text, LEFT, row, 228., 14., true)
         };
-        let switch = |name, row, action| {
+        let switch = |page: &Canvas, name, row, action| {
             let item = NSSwitch::new(mtm);
             unsafe {
                 item.setTarget(Some(app));
@@ -388,7 +396,7 @@ impl Panel {
             item.setAccessibilityLabel(Some(&NSString::from_str(name)));
             item.sizeToFit();
             let size = item.frame().size;
-            add(&item, RIGHT - size.width, row, size.width, size.height);
+            page.add(&item, RIGHT - size.width, row, size.width, size.height);
             item
         };
         let picker = |name, row, width, pulls_down| {
@@ -402,7 +410,7 @@ impl Panel {
             item.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             item.setFont(Some(&NSFont::systemFontOfSize(13.)));
             item.setAccessibilityLabel(Some(&NSString::from_str(name)));
-            add(&item, RIGHT + 3. - width, row, width, 26.);
+            home.add(&item, RIGHT + 3. - width, row, width, 26.);
             item
         };
         let action = |name: &NSString, symbol, x, row, width, selector, color: &NSColor| {
@@ -415,11 +423,12 @@ impl Panel {
             button.setContentTintColor(Some(color));
             button.setFont(Some(&NSFont::systemFontOfSize(12.)));
             set_icon(&button, symbol);
-            add(&button, x, row, width, 28.);
+            config.add(&button, x, row, width, 28.);
             button
         };
 
         let status = label(
+            &home,
             "Your microphone is on",
             MARGIN,
             80.,
@@ -438,8 +447,8 @@ impl Panel {
             ),
             usize::MAX,
         );
-        view.addSubview(&wave);
-        let warning = label("", MARGIN, 138., WIDTH - 2. * MARGIN, 13., false);
+        home.view.addSubview(&wave);
+        let warning = label(&home, "", MARGIN, 138., WIDTH - 2. * MARGIN, 13., false);
         warning.setAlignment(NSTextAlignment::Center);
         warning.setTextColor(Some(&NSColor::systemOrangeColor()));
         warning.setHidden(true);
@@ -449,9 +458,9 @@ impl Panel {
         hint.setTextColor(Some(&secondary()));
         hint.setMaximumNumberOfLines(2);
         hint.setPreferredMaxLayoutWidth(WIDTH - 2. * MARGIN);
-        add(&hint, MARGIN, 190., WIDTH - 2. * MARGIN, 34.);
+        home.add(&hint, MARGIN, 190., WIDTH - 2. * MARGIN, 34.);
         let activity = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
-        add(&activity, MARGIN, 190., WIDTH - 2. * MARGIN, 20.);
+        home.add(&activity, MARGIN, 190., WIDTH - 2. * MARGIN, 20.);
         let metric = |name: &str, x, end| {
             let caption = NSTextField::labelWithString(&NSString::from_str(name), mtm);
             caption.setFont(Some(&NSFont::systemFontOfSize(12.)));
@@ -478,9 +487,9 @@ impl Panel {
             surface(&activity, rect(x, 2., 1., 16.), &rule, 0.);
         }
 
-        group(219., 318.);
-        heading("Mute all microphones", ns_string!("mic.slash"), 245.);
-        let mute = switch("Mute all microphones", 245., sel!(switchMicrophone:));
+        group(&home, 219., 318.);
+        heading(&home, "Mute all microphones", ns_string!("mic.slash"), 245.);
+        let mute = switch(&home, "Mute all microphones", 245., sel!(switchMicrophone:));
         let shortcut = unsafe {
             NSButton::buttonWithTitle_target_action(
                 ns_string!("Record Shortcut"),
@@ -496,59 +505,42 @@ impl Panel {
             "Click and type a shortcut. Delete clears it, Escape cancels."
         )));
         shortcut.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        add(&shortcut, RIGHT - 220., 245., 170., 26.);
-        divider(271.);
-        label("Ignored microphones", LEFT, 294., 170., 13., false);
+        home.add(&shortcut, RIGHT - 220., 245., 170., 26.);
+        divider(&home, 271.);
+        label(&home, "Ignored microphones", LEFT, 294., 170., 13., false);
         let ignored = picker("Ignored microphones", 294., 360., true);
         ignored.setToolTip(Some(ns_string!(
             "Mic Lift never mutes, unmutes or warns about these microphones."
         )));
 
-        group(330., 382.);
-        heading("Mac microphone", ns_string!("mic"), 356.);
+        group(&home, 330., 382.);
+        heading(&home, "Mac microphone", ns_string!("mic"), 356.);
         let microphone = picker("Mac microphone", 356., 345., false);
         microphone.setToolTip(Some(ns_string!(
             "Sets the default microphone for apps on this Mac."
         )));
 
-        group(394., ENHANCEMENT_END);
-        heading("Enhancement", ns_string!("sparkles"), 420.);
-        let enhancement = switch("Enhancement", 420., sel!(toggle:));
-        action(
-            ns_string!("Reset"),
-            "arrow.counterclockwise",
-            361.,
-            420.,
-            66.,
-            sel!(reset:),
-            &secondary(),
-        )
-        .setToolTip(Some(ns_string!("Restore default audio settings")));
-        action(
-            ns_string!("Tune your voice…"),
-            "wand.and.stars",
-            438.,
-            420.,
-            145.,
-            sel!(configure:),
-            &accent(),
-        )
-        .setToolTip(Some(ns_string!(
-            "Record a few short takes and compare Smart settings by ear."
-        )));
+        group(&home, 394., 584.);
+        heading(&home, "Enhancement", ns_string!("sparkles"), 420.);
+        let enhancement = switch(&home, "Enhancement", 420., sel!(toggle:));
         for row in [446., 489., 532.] {
-            divider(row);
+            divider(&home, row);
         }
         // Keep both device names in one column, clear of the live dBFS values.
         let readout_end = 448.;
         let device_x = readout_end + 12.;
         let device_width = RIGHT - device_x;
         let meter = |name, row, color: Retained<NSColor>| {
-            label(name, LEFT, row, 132., 13., false);
+            label(&home, name, LEFT, row, 132., 13., false);
             let track = rect(211., y(row) - 3., METER_WIDTH, 6.);
-            surface(&view, track, &NSColor::colorWithWhite_alpha(1., 0.12), 3.);
-            let bar = surface(&view, track, &color, 3.);
-            let value = readout(readout_end, row, 80.);
+            surface(
+                &home.view,
+                track,
+                &NSColor::colorWithWhite_alpha(1., 0.12),
+                3.,
+            );
+            let bar = surface(&home.view, track, &color, 3.);
+            let value = readout(&home, readout_end, row, 80.);
             value.setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} peak"))));
             Meter {
                 bar,
@@ -563,6 +555,7 @@ impl Panel {
         // Match the native picker's text edge, leaving space for its chevrons.
         let chevrons = 12.;
         let destination = label(
+            &home,
             "Mic Lift Enhanced",
             device_x,
             510.,
@@ -573,26 +566,91 @@ impl Panel {
         destination.setTextColor(Some(&NSColor::labelColor()));
         destination.setAlignment(NSTextAlignment::Right);
 
-        // Keep the processing controls on the same three rows as the gain controls.
-        let [first, second, third] = SETTING_ROWS;
+        let configure = home.button(app, "Configure enhancement…", sel!(toggleConfiguration:));
+        configure.setFont(Some(&NSFont::systemFontOfSize(13.)));
+        configure.setContentTintColor(Some(&accent()));
+        configure.setImagePosition(NSCellImagePosition::ImageRight);
+        configure.setImageHugsTitle(false);
+        configure.setAlignment(NSTextAlignment::Left);
+        configure.setImage(crate::canvas::symbol("chevron.right").as_deref());
+        configure.setToolTip(Some(ns_string!(
+            "Record your voice, compare playback and adjust the sound."
+        )));
+        home.add(&configure, LEFT, 558., RIGHT - LEFT, 40.);
+
+        // Only the graph grows on taller displays. The controls keep their spacing.
+        let top = config_height - SETTINGS_HEIGHT;
+        let mut help = Help::new(mtm);
+        let review = Review::new(
+            app,
+            &mut help,
+            rect(0., SETTINGS_HEIGHT + 6., WIDTH, top - 6.),
+        );
+        config.view.addSubview(&review.view);
+        let preview_wave = review.live_wave.clone();
+        let hear = Hear::new(review);
+        group(&config, top, config_height - 20.);
+        heading(
+            &config,
+            "Live enhancement",
+            ns_string!("sparkles"),
+            top + 26.,
+        );
+        let live_switch = switch(&config, "Live enhancement", top + 26., sel!(toggle:));
+        let impact = label(
+            &config,
+            "Edits saved for later",
+            218.,
+            top + 26.,
+            140.,
+            12.,
+            false,
+        );
+        action(
+            ns_string!("Reset"),
+            "arrow.counterclockwise",
+            361.,
+            top + 26.,
+            66.,
+            sel!(reset:),
+            &secondary(),
+        )
+        .setToolTip(Some(ns_string!("Restore default audio settings")));
+        action(
+            ns_string!("Tune your voice…"),
+            "wand.and.stars",
+            438.,
+            top + 26.,
+            145.,
+            sel!(configure:),
+            &accent(),
+        )
+        .setToolTip(Some(ns_string!(
+            "Record a few short takes and compare Smart settings by ear."
+        )));
+        divider(&config, top + 52.);
+        let titles = top + 81.;
+        let [first, second, third] = [top + 127., top + 174., top + 221.];
         let split = 416.;
         let gain_end = 395.;
         let processing_x = 438.;
-        surface(
-            &view,
-            rect(split, y(726.), 1., y(553.) - y(726.)),
-            &rule,
-            0.,
-        );
-        let mut help = Help::new(mtm);
+        config.surface(rect(split, 36., 1., SETTINGS_HEIGHT - 104.), &rule, 0.);
         let mut setting_label = |topic: Topic, x, row, bold| {
             let width = if bold { 145. } else { 105. };
-            let item = label(topic.title(Settings::default()), x, row, width, 13., bold);
+            let item = label(
+                &config,
+                topic.title(Settings::default()),
+                x,
+                row,
+                width,
+                13.,
+                bold,
+            );
             let info = help.button(app, topic);
-            add(&info, x + item.fittingSize().width, row, 22., 22.);
+            config.add(&info, x + item.fittingSize().width, row, 22., 22.);
             (item, info)
         };
-        setting_label(Topic::Gain, LEFT, 567., true);
+        setting_label(Topic::Gain, LEFT, titles, true);
         let mode = unsafe {
             NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
                 &NSArray::from_slice(&[ns_string!("Smart"), ns_string!("Manual")]),
@@ -604,7 +662,7 @@ impl Panel {
         };
         mode.setSegmentDistribution(NSSegmentDistribution::FillEqually);
         mode.setAccessibilityLabel(Some(ns_string!("Voice gain mode")));
-        add(&mode, gain_end - 148., 567., 150., 28.);
+        config.add(&mode, gain_end - 148., titles, 150., 28.);
         let slider = |accessible: &str, x, end, row, min, max| {
             let control = unsafe {
                 NSSlider::sliderWithValue_minValue_maxValue_target_action(
@@ -621,10 +679,10 @@ impl Panel {
             control.setTrackFillColor(Some(&accent()));
             control.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
             let value_width = 70.;
-            add(&control, x, row, end - x - value_width, 20.);
+            config.add(&control, x, row, end - x - value_width, 20.);
             Slider {
                 control,
-                value: readout(end, row, value_width),
+                value: readout(&config, end, row, value_width),
             }
         };
         let (gain_label, gain_info) = setting_label(Topic::Boost, LEFT, first, false);
@@ -642,11 +700,11 @@ impl Panel {
         let (goal_label, _) = setting_label(Topic::Target, LEFT, third, false);
         let goal = slider("Target loudness in dBFS", 202., gain_end, third, -30., -12.);
 
-        setting_label(Topic::Processing, processing_x, 567., true);
+        setting_label(Topic::Processing, processing_x, titles, true);
         setting_label(Topic::Rumble, processing_x, first, false);
-        let low_cut = switch("Reduce rumble", first, sel!(adjust:));
+        let low_cut = switch(&config, "Reduce rumble", first, sel!(adjust:));
         setting_label(Topic::Limiter, processing_x, second, false);
-        let limiter = switch("Peak limiter", second, sel!(adjust:));
+        let limiter = switch(&config, "Peak limiter", second, sel!(adjust:));
         let peak = slider(
             "Peak limiter ceiling in dBFS",
             processing_x,
@@ -656,55 +714,16 @@ impl Panel {
             -1.,
         );
 
-        let [hear_top, hear_row, hear_end] = HEAR_CARD;
-        group(hear_top, hear_end);
-        heading("Hear yourself", ns_string!("headphones"), hear_row);
-        let record = action(
-            ns_string!("Record"),
-            "record.circle",
-            RIGHT - 71.,
-            hear_row,
-            78.,
-            sel!(hearRecord:),
-            &accent(),
-        );
-        record.setToolTip(Some(ns_string!(
-            "Say something and pause. Mic Lift plays it back the way apps hear you."
-        )));
-        let play = action(
-            ns_string!("Play"),
-            "play.fill",
-            RIGHT - 141.,
-            hear_row,
-            62.,
-            sel!(hearPlay:),
-            &secondary(),
-        );
-        play.setToolTip(Some(ns_string!(
-            "Play it again. Change Enhancement or its settings while it plays to hear the difference."
-        )));
-        let trace = Waveform::new(
-            mtm,
-            rect(LEFT + 112., y(hear_row) - 14., 288., 28.),
-            usize::MAX,
-        );
-        view.addSubview(&trace);
-        let note = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
-        note.setFont(Some(&NSFont::systemFontOfSize(12.)));
-        note.setMaximumNumberOfLines(2);
-        note.setPreferredMaxLayoutWidth(284.);
-        add(&note, LEFT + 112., hear_row, 288., STATUS_HEIGHT);
-        let hear = Hear::new(Controls {
-            record,
-            play,
-            status: note,
-            wave: trace,
-        });
         window.center();
         let panel = Self {
             window,
             root,
-            home: view,
+            home: home.view,
+            configuration: config.view,
+            configuring: Cell::new(false),
+            live_switch,
+            preview_wave,
+            impact,
             status,
             enhancement,
             mute,
@@ -747,6 +766,7 @@ impl Panel {
     pub fn show(&self) {
         if !self.window.isVisible() || self.window.isMiniaturized() {
             self.wave.clear_peaks();
+            self.preview_wave.clear_peaks();
         }
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
@@ -760,27 +780,61 @@ impl Panel {
         self.window
             .occlusionState()
             .contains(NSWindowOcclusionState::Visible)
-            && !self.home.isHidden()
+            && (!self.home.isHidden() || !self.configuration.isHidden())
+    }
+
+    pub fn toggle_configuration(&self) {
+        let open = !self.configuring.get();
+        if !open {
+            self.hear.stop();
+        }
+        self.configuring.set(open);
+        self.show_page(true, true);
+    }
+
+    pub fn close(&self) {
+        self.hear.discard();
+        self.configuring.set(false);
+        if !self.configuration.isHidden() {
+            self.show_page(true, false);
+        }
     }
 
     pub fn show_home(&self, visible: bool) {
-        if self.home.isHidden() != visible {
+        self.show_page(visible, false);
+    }
+
+    fn show_page(&self, visible: bool, animate: bool) {
+        // Tuning and installation temporarily cover whichever page opened them.
+        let config = self.configuring.get();
+        let hide_home = !visible || config;
+        let hide_config = !visible || !config;
+        if self.home.isHidden() == hide_home && self.configuration.isHidden() == hide_config {
             return;
         }
-        self.home.setHidden(!visible);
+        self.home.setHidden(hide_home);
+        self.configuration.setHidden(hide_config);
         let mut frame = self.window.frame();
-        let height = if visible {
-            self.home.frame().size.height
-        } else {
+        let height = if !visible {
             HEIGHT
+        } else if config {
+            self.configuration.frame().size.height
+        } else {
+            HOME_HEIGHT
         };
         frame.origin.y += frame.size.height - height;
         frame.size.height = height;
         if let Some(screen) = self.window.screen() {
             frame.origin.y = frame.origin.y.max(screen.visibleFrame().origin.y);
         }
-        self.window.setFrame_display(frame, true);
-        self.wave.clear_peaks();
+        let motion = animate
+            && self.window.isVisible()
+            && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        self.window.setFrame_display_animate(frame, true, motion);
+        if !visible {
+            self.wave.clear_peaks();
+            self.preview_wave.clear_peaks();
+        }
     }
 
     pub fn use_tuned(&self, settings: Settings) {
@@ -921,13 +975,8 @@ impl Panel {
             secondary()
         };
         self.gain_label.setTextColor(Some(&color));
-        self.sync_hear();
+        self.hear.apply(self.settings());
         self.save();
-    }
-
-    fn sync_hear(&self) {
-        let enhanced = self.enhancement.state() == 1;
-        self.hear.apply(enhanced.then(|| self.settings()));
     }
 
     pub fn clear(&self) {
@@ -937,12 +986,16 @@ impl Panel {
             meter.update_value();
         }
         self.readouts.replace(ReadoutClock::default());
+        self.preview_wave.clear_peaks();
         self.wave.clear_peaks();
         self.activity.setHidden(true);
         self.hint.setHidden(false);
     }
 
     pub fn show_mute(&self, off: bool, caveat: Option<&str>) {
+        if off || caveat.is_some() {
+            self.preview_wave.clear_peaks();
+        }
         self.mute.setState(off.into());
         self.warning.setHidden(caveat.is_none());
         let detail = NSString::from_str(caveat.unwrap_or_default());
@@ -974,9 +1027,15 @@ impl Panel {
 
     pub fn set_status(&self, message: &NSString, live: bool, on: bool, pending: bool) {
         self.live.set(live);
-        self.enhancement.setEnabled(!pending);
-        self.enhancement.setState(on.into());
-        self.sync_hear();
+        for control in [&self.enhancement, &self.live_switch] {
+            control.setEnabled(!pending);
+            control.setState(on.into());
+        }
+        self.impact.setStringValue(if live {
+            ns_string!("Edits saved and live")
+        } else {
+            ns_string!("Edits saved for later")
+        });
         self.update_heading();
         self.status.setToolTip(on.then_some(message));
         if on {
@@ -1006,9 +1065,16 @@ impl Panel {
         self.hint.setFrame(frame);
     }
 
+    fn show_peak(&self, peak: f32, enhanced: bool) {
+        self.wave.push_peak(peak, enhanced);
+        if !self.preview_wave.isHidden() && self.mute.state() == 0 {
+            self.preview_wave.push_peak(peak, enhanced);
+        }
+    }
+
     pub fn listen(&self, peak: f32) {
         if self.is_watched() && !self.wave.isHidden() {
-            self.wave.push_peak(peak, false);
+            self.show_peak(peak, false);
         }
     }
 
@@ -1017,7 +1083,7 @@ impl Panel {
             return;
         }
         if !self.wave.isHidden() {
-            self.wave.push_peak(levels.output, true);
+            self.show_peak(levels.output, true);
         }
         self.input.update_bar(levels.input);
         self.output.update_bar(levels.output);
@@ -1051,21 +1117,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn home_keeps_controls_clear_of_the_title_and_each_other_on_small_screens() {
-        for height in [HEIGHT, 700., HOME_HEIGHT] {
-            let y = |row| home_y(height, row);
-            assert!(height - y(80.) >= 55.);
-            assert!(y(103.) - y(171.) >= 50.);
-            assert!(y(219.) - y(271.) >= 36.);
-            assert!(y(446.) - y(489.) >= 32.);
-            let [first, second, third] = SETTING_ROWS;
-            assert!(y(567.) - y(first) >= 34.);
-            assert!(y(first) - y(second) >= 34.);
-            assert!(y(second) - y(third) >= 34.);
-            assert!(y(third) - y(ENHANCEMENT_END) >= 25.);
-            let [top, row, end] = HEAR_CARD;
-            assert!(y(ENHANCEMENT_END) - y(top) >= 8.);
-            assert!(y(top) - y(row) >= 19. && y(row) - y(end) >= 19.);
+    fn configuration_leaves_room_for_the_graph_on_short_displays() {
+        for available in [640., 700., 820., 1080.] {
+            let height = configuration_height(available);
+            assert!(height <= available - 16.);
+            assert!(height - SETTINGS_HEIGHT - 6. >= 344.);
+            assert!(height > HOME_HEIGHT);
         }
     }
 

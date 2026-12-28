@@ -94,6 +94,30 @@ fn preview_follows_the_settings_while_it_plays() {
 }
 
 #[test]
+fn seeking_preserves_the_gain_history_and_limiter_delay() {
+    let mut clip = vec![0.01; 24000];
+    clip[..9600].fill(0.2);
+    clip[9800] = 1.;
+    let settings = Settings {
+        low_cut: true,
+        ..Settings::default()
+    };
+    let (mut reference, _) = booth(&clip, settings, 48000.);
+    let mut all = vec![0.; clip.len() + LOOK + 1];
+    unsafe { reference.process(&[buffer(&mut all, 1)]).unwrap() };
+    for start in [1, 9600, 9800, 12000, 23999] {
+        let state = Arc::<Rehearsal>::default();
+        state.settings.store(settings);
+        let mut seek = Booth::new(state.clone(), Arc::new(clip.clone()), 48000., 48000., start);
+        let mut part = vec![0.; (clip.len() - start).min(1000)];
+        unsafe { seek.process(&[buffer(&mut part, 1)]).unwrap() };
+        let at = start + LOOK + 1;
+        assert_eq!(part, all[at..at + part.len()]);
+        assert_eq!(state.position.load(Relaxed), start + part.len());
+    }
+}
+
+#[test]
 fn preview_keeps_its_speed_at_any_output_rate() {
     for rate in [16000., 24000., 44100., 48000., 96000.] {
         let (mut booth, state) = booth(&[0.1; 48000], Settings::default(), rate);

@@ -8,7 +8,7 @@ Everything Mic Lift does, switch by switch. To install it, see the
 - [Mac microphone](#mac-microphone)
 - [Enhancement](#enhancement)
 - [Source microphone](#source-microphone)
-- [Hear yourself](#hear-yourself)
+- [Configure enhancement](#configure-enhancement)
 - [Tuning the voice](#tuning-the-voice)
 - [Startup and saved state](#startup-and-saved-state)
 - [Updates](#updates)
@@ -115,6 +115,7 @@ the Mac microphone back to the source microphone, because Mic Lift Enhanced
 is silent without Mic Lift. Muting and unmuting never switch microphones.
 Audio stays on the Mac.
 
+Open **Configure enhancement…** to adjust the sound or try a recording.
 Click the information icons beside **Voice gain**, **Audio processing** or
 any of their settings for an explanation and a listening example.
 
@@ -130,33 +131,49 @@ Switching while audio is live restarts it on the new source. Mic Lift
 remembers the choice. If that microphone is disconnected, it appears as
 **not connected** until you reconnect it or choose another.
 
-## Hear yourself
+## Configure enhancement
 
-**Hear yourself**, the last card in the window, plays your voice back the
-way apps hear it.
+Click **Configure enhancement…** below the output meter. You can adjust
+the settings right away or record your voice to see how they work.
 
-1. Click **Record** and say something.
-2. Pause for about a second. Mic Lift stops recording and plays it back.
-   Click **Stop** to end the recording sooner.
-3. Click **Play** to hear it again, or **Record** to say something new.
+1. Check the input name at the top. With **Live enhancement** on, Mic Lift
+   records the source microphone. With it off, it records the Mac microphone.
+2. Click **Record**, say a phrase, pause, then speak more softly. Click
+   **Stop** to hear the result. Mic Lift keeps up to 15 seconds, including
+   pauses. For a quick check, select **Stop after a pause** to finish after
+   1.2 seconds of quiet and trim silence around your voice.
+3. Switch between **Original** and **Enhanced** to compare the same take.
+   This changes only the preview. Choose **Enhanced** to hear adjustments
+   as you make them. Settings are saved automatically and affect apps
+   while **Live enhancement** is on.
 
-With **Enhancement** on, you hear the source microphone with your settings.
-With it off, you hear the Mac microphone as it is.
+Playback goes to the Mac’s sound output. On a call, use headphones to
+keep the microphone from picking it up. **Back** stops playback and keeps
+your take in memory. **Record again** replaces it. Closing the window or
+switching to another microphone clears it.
 
-To set the sliders by ear, turn on **Enhancement**, click **Play** and move
-them. Changes take effect while it plays, and the bars turn orange where the
-peak limiter turns your voice down by 1 dB or more. Turn **Enhancement** off
-and on to compare.
+### Inspect a recording
 
-A recording lasts up to 15 seconds. If Mic Lift doesn’t hear a voice within
-8 seconds, it stops and says so. Playback goes to the Mac’s sound output, so
-on a call use headphones to keep the microphone from picking it up. Mic Lift
-keeps only the last recording, in memory, and discards it when you close the
-window or switch to another microphone.
+Pause and click a word to see why the gain changes there. The numbers
+follow the white line.
+
+- **Voice level** compares the input after the optional rumble filter with
+  the output after processing. The dashed **Held level** line shows the
+  louder sounds Smart remembers between words.
+- **Gain** compares the **Desired** boost with the **Applied** boost as it
+  catches up. **Limiter cut** shows how much the limiter takes back.
+
+Drag on either graph and release to continue listening from that point.
+When paused, click **Play** to start there. After clicking the graph,
+use **←** and **→** to step by one millisecond or **Space** to play
+or pause. **Zoom in** shows a quarter of a second. Drag on the small
+waveform to jump anywhere in the recording while zoomed in. **Full clip**
+brings back the entire take.
 
 ## Tuning the voice
 
-Click **Tune your voice…** to find Smart settings for the selected microphone.
+In **Configure enhancement**, click **Tune your voice…** to find Smart
+settings for the selected microphone.
 If enhancement is running, your microphone still feeds Mic Lift Enhanced during setup.
 
 1. **Record** five short takes: a few seconds of room tone, your normal voice,

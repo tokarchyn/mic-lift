@@ -235,17 +235,30 @@ impl Booth {
         output_rate: f64,
         position: usize,
     ) -> Self {
-        let processor = Processor::new(rate, state.settings.load());
+        // Restore the envelope and limiter history before starting Core Audio.
+        // A word just before the seek point can still be holding the gain down.
+        let mut processor = Processor::new(rate, state.settings.load());
+        let position = position.min(clip.len());
+        let mut next = 0.;
+        // The limiter delays by LOOK samples and interpolation holds one more.
+        let start = if position == 0 {
+            0
+        } else {
+            position + LOOK + 1
+        };
+        for i in 0..start {
+            next = processor.process(clip.get(i).copied().unwrap_or(0.));
+        }
         state.position.store(position, Relaxed);
         Self {
             state,
             clip,
             processor,
-            position,
+            position: start,
             step: rate / output_rate,
             phase: 1.,
             last: 0.,
-            next: 0.,
+            next,
         }
     }
 
@@ -289,8 +302,10 @@ impl Callback for Booth {
             }
         }
         let end = self.clip.len();
-        self.state.position.store(self.position.min(end), Relaxed);
-        if self.position >= end + LOOK {
+        self.state
+            .position
+            .store(self.position.saturating_sub(LOOK + 1).min(end), Relaxed);
+        if self.position > end + LOOK {
             self.state.finished.store(true, Relaxed);
         }
         Some(())

@@ -1,15 +1,17 @@
+mod graph;
+mod review;
 use crate::{
     audio::{Preview, Recorder},
-    canvas::{Button, Label, set_icon},
+    canvas::{Button, set_icon},
     devices,
     dsp::{Settings, db},
-    panel::secondary,
     tune::{self, WINDOW_SECONDS},
     waveform::Waveform,
 };
-use objc2::rc::Retained;
-use objc2_app_kit::NSColor;
+use graph::Analysis;
+pub use graph::Graph;
 use objc2_foundation::NSString;
+pub use review::Review;
 use std::{cell::RefCell, ops::Range, sync::Arc};
 
 const RATE: f64 = 48000.;
@@ -26,10 +28,6 @@ const TAIL: f64 = 0.5;
 const SILENT_SECONDS: f64 = 8.;
 const MAX_SECONDS: f64 = 15.;
 const RECENT_WINDOWS: usize = 80;
-pub const STATUS_HEIGHT: f64 = 34.;
-
-const INVITE: &str = "Say something and hear how you sound.";
-const LISTENING: &str = "Say something, then pause to hear it.";
 const UNHEARD: &str = "Mic Lift didn’t hear you. Check your microphone and record again.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +98,18 @@ impl Phrase {
         }
     }
 
+    fn capture(&mut self, chunk: &[f32], auto_stop: bool) -> Progress {
+        let limit = (self.rate * MAX_SECONDS) as usize;
+        self.feed(&chunk[..chunk.len().min(limit - self.samples.len())]);
+        if self.samples.len() == limit {
+            Progress::Done
+        } else if auto_stop {
+            self.progress()
+        } else {
+            Progress::Speaking
+        }
+    }
+
     fn recent(&self) -> [f32; RECENT_WINDOWS] {
         let mut recent = [db(0.); RECENT_WINDOWS];
         for (shown, &level) in recent.iter_mut().rev().zip(self.levels.iter().rev()) {
@@ -108,7 +118,10 @@ impl Phrase {
         recent
     }
 
-    fn clip(&self) -> Vec<f32> {
+    fn clip(&self, auto_stop: bool) -> Vec<f32> {
+        if !auto_stop {
+            return tune::resample(&self.samples, self.rate, RATE);
+        }
         let end = self.samples.len();
         let frames = |seconds: f64| (seconds * self.rate) as usize;
         let spoken = self.voice().map_or(0..end, |voice| {
@@ -133,15 +146,35 @@ struct State {
     heard: Option<u32>,
     mic: Option<u32>,
     clip: Arc<Vec<f32>>,
-    settings: Option<Settings>,
-    levels: Vec<f32>,
-    limiting: Vec<f32>,
+    settings: Settings,
+    original: bool,
+    zoom: bool,
+    cue: usize,
+    resume: bool,
+    analysis: Analysis,
     message: String,
 }
 
 impl State {
     fn processing(&self) -> Settings {
-        self.settings.unwrap_or(Settings::UNTOUCHED)
+        if self.original {
+            Settings::UNTOUCHED
+        } else {
+            self.settings
+        }
+    }
+
+    fn reprocess(&mut self, previous: Settings) {
+        let settings = self.processing();
+        if settings == previous {
+            return;
+        }
+        if let Stage::Playing(preview) = &self.stage {
+            preview.apply(settings);
+        }
+        if !self.clip.is_empty() {
+            self.measure();
+        }
     }
 
     fn forget(&mut self) {
@@ -149,6 +182,7 @@ impl State {
             heard: self.heard,
             mic: self.mic,
             settings: self.settings,
+            original: self.original,
             ..Self::default()
         };
     }
@@ -166,10 +200,7 @@ impl State {
     }
 
     fn measure(&mut self) {
-        let window = (RATE * WINDOW_SECONDS) as usize;
-        let heard = tune::render(&self.clip, RATE, self.processing(), window);
-        self.levels = tune::windows(&heard.samples, window);
-        self.limiting = heard.limiting;
+        self.analysis = Analysis::new(&self.clip, self.processing());
     }
 
     fn play(&mut self, position: usize) {
@@ -195,20 +226,20 @@ impl State {
     }
 }
 
-pub struct Controls {
-    pub record: Button,
-    pub play: Button,
-    pub status: Label,
-    pub wave: Retained<Waveform>,
+fn show_action(button: &Button, (title, image): (&str, &str)) {
+    if button.title().to_string().trim_start() != title {
+        button.setTitle(&NSString::from_str(title));
+        set_icon(button, image);
+    }
 }
 
 pub struct Hear {
-    ui: Controls,
+    ui: Review,
     state: RefCell<State>,
 }
 
 impl Hear {
-    pub fn new(ui: Controls) -> Self {
+    pub fn new(ui: Review) -> Self {
         let hear = Self {
             ui,
             state: RefCell::default(),
@@ -221,6 +252,11 @@ impl Hear {
         !matches!(self.state.borrow().stage, Stage::Idle)
     }
 
+    pub fn graph_playing(&self) -> bool {
+        let s = self.state.borrow();
+        matches!(s.stage, Stage::Playing(_))
+    }
+
     pub fn record(&self, source: impl FnOnce() -> Result<(u32, f64), String>) {
         if matches!(self.state.borrow().stage, Stage::Recording(..)) {
             self.finish();
@@ -228,6 +264,7 @@ impl Hear {
         }
         let mut s = self.state.borrow_mut();
         s.message.clear();
+        s.resume = false;
         s.stage = Stage::Idle;
         let started = source().and_then(|(mic, rate)| {
             Recorder::start(mic, rate)
@@ -244,9 +281,16 @@ impl Hear {
 
     pub fn play(&self) {
         let mut s = self.state.borrow_mut();
-        match s.stage {
-            Stage::Playing(_) => s.stage = Stage::Idle,
-            Stage::Idle if !s.clip.is_empty() => s.play(0),
+        match &s.stage {
+            Stage::Playing(preview) => {
+                let position = preview.position();
+                s.cue = position.min(s.clip.len() - 1);
+                s.stage = Stage::Idle;
+            }
+            Stage::Idle if !s.clip.is_empty() => {
+                let start = s.cue;
+                s.play(start);
+            }
             _ => {}
         }
         drop(s);
@@ -254,35 +298,97 @@ impl Hear {
     }
 
     pub fn stop(&self) {
-        self.state.borrow_mut().stage = Stage::Idle;
+        let mut s = self.state.borrow_mut();
+        if let Stage::Playing(preview) = &s.stage {
+            s.cue = preview.position().min(s.clip.len() - 1);
+        }
+        s.stage = Stage::Idle;
+        s.resume = false;
+        drop(s);
         self.render();
     }
 
     pub fn discard(&self) {
-        self.state.borrow_mut().forget();
+        let mut s = self.state.borrow_mut();
+        s.original = false;
+        self.ui.auto_stop.setState(0);
+        s.forget();
+        drop(s);
         self.render();
     }
 
     pub fn follow(&self, heard: Option<u32>) {
         self.state.borrow_mut().follow(heard);
+        let name = heard.and_then(devices::title).map_or_else(
+            || "No microphone available".to_string(),
+            |name| format!("Input · {name}"),
+        );
+        let name = NSString::from_str(&name);
+        self.ui.input.setStringValue(&name);
+        self.ui.input.setToolTip(Some(&name));
         self.render();
     }
 
-    pub fn apply(&self, settings: Option<Settings>) {
+    pub fn apply(&self, settings: Settings) {
         let mut s = self.state.borrow_mut();
         if s.settings == settings {
             return;
         }
+        let previous = s.processing();
         s.settings = settings;
-        s.message.clear();
-        if let Stage::Playing(preview) = &s.stage {
-            preview.apply(s.processing());
+        s.reprocess(previous);
+        drop(s);
+        self.render();
+    }
+
+    pub fn listen(&self) {
+        let mut s = self.state.borrow_mut();
+        let previous = s.processing();
+        s.original = self.ui.listen.selectedSegment() == 0;
+        s.reprocess(previous);
+        drop(s);
+        self.render();
+    }
+
+    pub fn zoom(&self) {
+        let mut s = self.state.borrow_mut();
+        s.zoom = !s.zoom;
+        drop(s);
+        self.render();
+    }
+
+    pub fn seek_overview(&self, wave: &Waveform) {
+        let length = self.state.borrow().clip.len();
+        let position = (wave.clicked() * length as f64) as usize;
+        self.seek(position, wave.released());
+    }
+
+    pub fn seek(&self, position: usize, released: bool) {
+        let mut s = self.state.borrow_mut();
+        if s.clip.is_empty() || matches!(s.stage, Stage::Recording(..)) {
+            return;
         }
-        if !s.clip.is_empty() {
-            s.measure();
+        // Keep the cursor responsive while dragging. Only restart audio once.
+        if matches!(s.stage, Stage::Playing(_)) {
+            // Arrow keys send an immediate selection without a preceding
+            // mouse press. Pause there for precise inspection.
+            s.resume = !released;
+            s.stage = Stage::Idle;
+        }
+        s.cue = position.min(s.clip.len() - 1);
+        if released && std::mem::take(&mut s.resume) {
+            let start = s.cue;
+            s.play(start);
         }
         drop(s);
         self.render();
+    }
+
+    pub fn track(&self) {
+        let s = self.state.borrow();
+        if let Stage::Playing(preview) = &s.stage {
+            self.ui.track(&s, preview.position());
+        }
     }
 
     pub fn tick(&self) {
@@ -295,16 +401,13 @@ impl Hear {
                 match devices::speakers() {
                     _ if preview.finished() => s.stage = Stage::Idle,
                     Ok(output) if output != preview.output => s.play(position),
-                    Ok(_) if !preview.failed() => {}
+                    Ok(_) if !preview.failed() => return,
                     _ => s.fail("Playback stopped because the sound output changed."),
                 }
                 None
             }
             Stage::Recording(recorder, phrase) => match recorder.take() {
-                Ok(chunk) => {
-                    phrase.feed(&chunk);
-                    Some(phrase.progress())
-                }
+                Ok(chunk) => Some(phrase.capture(&chunk, self.ui.auto_stop.state() == 1)),
                 Err(message) => {
                     s.fail(message);
                     None
@@ -324,12 +427,24 @@ impl Hear {
 
     fn finish(&self) {
         let mut s = self.state.borrow_mut();
-        let Stage::Recording(recorder, phrase) = std::mem::take(&mut s.stage) else {
+        let Stage::Recording(mut recorder, mut phrase) = std::mem::take(&mut s.stage) else {
             return;
         };
+        // Stop may arrive between timer ticks. Include the last buffered syllable.
+        let tail = recorder.take();
         drop(recorder);
-        if phrase.levels.len() > SETTLE_WINDOWS {
-            s.clip = Arc::new(phrase.clip());
+        let auto_stop = self.ui.auto_stop.state() == 1;
+        if let Ok(chunk) = &tail {
+            phrase.capture(chunk, auto_stop);
+        }
+        if let Err(message) = tail {
+            s.fail(message);
+        } else if phrase.samples.len() < phrase.window() {
+            s.fail("Record for a little longer to see the graph.");
+        } else {
+            s.clip = Arc::new(phrase.clip(auto_stop));
+            s.cue = 0;
+            s.zoom = false;
             s.measure();
             s.play(0);
         }
@@ -339,53 +454,11 @@ impl Hear {
 
     fn render(&self) {
         let s = self.state.borrow();
-        let ui = &self.ui;
-        let recorded = !s.clip.is_empty();
-        let (recording, playing) = match &s.stage {
-            Stage::Idle => (false, None),
-            Stage::Recording(..) => (true, None),
-            Stage::Playing(preview) => {
-                (false, Some(preview.position() as f64 / s.clip.len() as f64))
-            }
+        let position = match &s.stage {
+            Stage::Playing(preview) => preview.position(),
+            _ => s.cue,
         };
-        let status = match &s.stage {
-            _ if !s.message.is_empty() => Some(s.message.as_str()),
-            Stage::Recording(_, phrase) if phrase.voice().is_none() => Some(LISTENING),
-            Stage::Idle if !recorded => Some(INVITE),
-            _ => None,
-        };
-        if let Stage::Recording(_, phrase) = &s.stage {
-            ui.wave.show(&phrase.recent(), &[], false);
-        } else {
-            ui.wave.show(&s.levels, &s.limiting, s.settings.is_some());
-        }
-        ui.wave.play(playing);
-        ui.wave.setHidden(status.is_some());
-        ui.status.setHidden(status.is_none());
-        let text = NSString::from_str(status.unwrap_or_default());
-        ui.status.setStringValue(&text);
-        ui.status.setToolTip(Some(&text));
-        let color = if s.message.is_empty() {
-            secondary()
-        } else {
-            NSColor::systemOrangeColor()
-        };
-        ui.status.setTextColor(Some(&color));
-        let mut frame = ui.status.frame();
-        let center = frame.origin.y + frame.size.height / 2.;
-        frame.size.height = ui.status.fittingSize().height.min(STATUS_HEIGHT);
-        frame.origin.y = center - frame.size.height / 2.;
-        ui.status.setFrame(frame);
-        let show = |button: &Button, on: bool, idle: (&str, &str)| {
-            let (title, image) = if on { ("Stop", "stop.fill") } else { idle };
-            if button.title().to_string().trim_start() != title {
-                button.setTitle(&NSString::from_str(title));
-                set_icon(button, image);
-            }
-        };
-        show(&ui.record, recording, ("Record", "record.circle"));
-        show(&ui.play, playing.is_some(), ("Play", "play.fill"));
-        ui.play.setHidden(!recorded || recording);
+        self.ui.render(&s, position);
     }
 }
 
@@ -407,8 +480,7 @@ mod tests {
                 let chunk: Vec<f32> = (start..start + count)
                     .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
                     .collect();
-                phrase.feed(&chunk);
-                progress = phrase.progress();
+                progress = phrase.capture(&chunk, true);
                 left -= count;
             }
         }
@@ -423,8 +495,9 @@ mod tests {
     fn a_recording_stays_until_apps_hear_another_microphone() {
         let mut s = State::default();
         s.follow(Some(1));
-        s.settings = Some(Settings::default());
+        s.settings.floor = -62;
         s.clip = Arc::new(vec![VOICE; 10]);
+        s.measure();
         for heard in [None, Some(1), Some(1)] {
             s.message = "Muted".into();
             let changed = s.heard != heard;
@@ -434,7 +507,41 @@ mod tests {
         }
         s.follow(Some(2));
         assert!(s.clip.is_empty());
-        assert_eq!(s.settings, Some(Settings::default()));
+        assert!(s.analysis.points.is_empty());
+        assert_eq!(s.settings.floor, -62);
+    }
+
+    #[test]
+    fn graph_keeps_long_pauses_and_caps_the_clip_at_fifteen_seconds() {
+        let mut phrase = Phrase::new(16000.);
+        for (amplitude, seconds) in [(ROOM, 1), (VOICE, 1), (ROOM, 9), (VOICE, 1)] {
+            assert_eq!(
+                phrase.capture(&vec![amplitude; 16000 * seconds], false),
+                Progress::Speaking
+            );
+        }
+        let clip = phrase.clip(false);
+        assert_eq!(clip.len(), 48000 * 12);
+        assert_eq!(clip[0], ROOM);
+        assert_eq!(clip[48000], VOICE);
+        assert_eq!(clip[48000 * 10], ROOM);
+        assert_eq!(clip[48000 * 11], VOICE);
+        assert_eq!(
+            phrase.capture(&vec![ROOM; 16000 * 4], false),
+            Progress::Done
+        );
+        assert_eq!(phrase.clip(false).len(), 48000 * 15);
+    }
+
+    #[test]
+    fn preview_choice_survives_settings_changes() {
+        let mut state = State::default();
+        assert_eq!(state.processing(), state.settings);
+        state.original = true;
+        state.settings.floor = -62;
+        assert_eq!(state.processing(), Settings::UNTOUCHED);
+        state.original = false;
+        assert_eq!(state.processing().floor, -62);
     }
 
     #[test]
@@ -443,7 +550,7 @@ mod tests {
             let (phrase, progress) = recorded(rate, &[(ROOM, 2.), (VOICE, 1.5), (ROOM, 9.)]);
             assert_eq!(progress, Progress::Done);
             assert!((seconds(&phrase) - 4.7).abs() < 0.15);
-            let kept = phrase.clip().len() as f64 / RATE;
+            let kept = phrase.clip(true).len() as f64 / RATE;
             assert!((kept - (LEAD_IN + 1.5 + TAIL)).abs() < 0.15, "{kept}");
         }
     }
@@ -468,7 +575,7 @@ mod tests {
     fn speaking_right_away_keeps_the_first_word() {
         let (phrase, progress) = recorded(RATE, &[(VOICE, 1.), (ROOM, 2.)]);
         assert_eq!(progress, Progress::Done);
-        assert_eq!(phrase.clip()[0], VOICE);
+        assert_eq!(phrase.clip(true)[0], VOICE);
     }
 
     #[test]

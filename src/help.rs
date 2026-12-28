@@ -9,6 +9,7 @@ use objc2_foundation::{MainThreadMarker, NSRectEdge, NSString, ns_string};
 
 #[derive(Clone, Copy)]
 pub enum Topic {
+    Recording,
     Gain,
     Boost,
     Threshold,
@@ -27,6 +28,7 @@ struct CopyText {
 impl Topic {
     pub fn title(self, settings: Settings) -> &'static str {
         match self {
+            Self::Recording => "Recording graph",
             Self::Gain => "Voice gain",
             Self::Boost if settings.smart => "Max boost",
             Self::Boost if settings.boost() > 24. => "High boost",
@@ -41,6 +43,11 @@ impl Topic {
 
     fn text(self, smart: bool) -> CopyText {
         match self {
+            Self::Recording => CopyText {
+                symbol: "chart.xyaxis.line",
+                explanation: "Input shows your voice before gain. Held level remembers louder words. Output shows what you hear. Smart chooses a boost, then eases the applied gain toward it. Limiter cut shows how much the limiter takes back.",
+                example: "Say a loud word, then a soft one. Click the soft word and zoom in. While the held level is high, Smart keeps the boost low. Use the arrow keys to step 1 ms and Space to play or pause.",
+            },
             Self::Gain => CopyText {
                 symbol: "waveform",
                 explanation: "Smart adds more volume when you speak softly and backs off as you get louder. Manual adds the same amount to every sound.",

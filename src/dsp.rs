@@ -53,6 +53,11 @@ impl Settings {
 pub fn db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
 }
+
+pub fn follow_power(power: f32, sample: f32) -> f32 {
+    power + (sample * sample - power) * 0.0021
+}
+
 fn amplitude(db: f32) -> f32 {
     (db / 6.020_6).exp2()
 }
@@ -192,6 +197,15 @@ impl Processor {
         self.ceiling = amplitude(settings.peak.into());
     }
 
+    // The recording graph reads these from its own offline processor.
+    pub fn remembered_db(&self) -> f32 {
+        db(self.slow_power.sqrt())
+    }
+
+    pub fn desired_db(&self) -> f32 {
+        self.wanted
+    }
+
     fn update_gain(&mut self) {
         self.rms_db = db(self.power.sqrt());
         let s = self.settings;
@@ -200,7 +214,7 @@ impl Processor {
         if s.smart {
             // Gate only the added gain. Hold louder levels between words.
             let t = ((self.rms_db - f32::from(s.floor)) / 12.0).clamp(0.0, 1.0);
-            let room = f32::from(s.goal) - db(self.slow_power.sqrt());
+            let room = f32::from(s.goal) - self.remembered_db();
             let headroom = -6.0 - db(self.peak);
             let available = self.wanted.min(room).min(headroom).max(0.0);
             self.wanted = t * t * (3.0 - 2.0 * t) * available;
@@ -217,7 +231,7 @@ impl Processor {
 
     pub fn process(&mut self, input: f32) -> f32 {
         let a = self.filter.filter(input, self.settings.low_cut);
-        self.power += (a * a - self.power) * 0.0021;
+        self.power = follow_power(self.power, a);
         self.slow_power = self.power.max(self.slow_power * 0.99974);
         self.peak = a.abs().max(self.peak * 0.99974);
         if self.countdown == 0 {

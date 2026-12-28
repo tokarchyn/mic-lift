@@ -21,6 +21,8 @@ pub struct Trace {
     selected: Cell<bool>,
     index: Cell<usize>,
     clicked: Cell<f64>,
+    overview: Cell<bool>,
+    released: Cell<bool>,
 }
 
 define_class!(
@@ -40,12 +42,19 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _: &AnyObject) {
-            self.scrub();
+            self.scrub(false);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, _: &AnyObject) {
-            self.scrub();
+            self.scrub(false);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _: &AnyObject) {
+            if self.ivars().overview.get() {
+                self.scrub(true);
+            }
         }
 
         #[unsafe(method(mouseDownCanMoveWindow))]
@@ -78,10 +87,23 @@ impl Waveform {
         self.ivars().clicked.get()
     }
 
-    fn scrub(&self) {
-        if self.index() == usize::MAX {
+    pub fn set_overview(&self, enabled: bool) {
+        self.ivars().overview.set(enabled);
+    }
+
+    pub fn released(&self) -> bool {
+        self.ivars().released.get()
+    }
+
+    fn scrub(&self, released: bool) {
+        let action = if self.ivars().overview.get() {
+            sel!(hearOverview:)
+        } else if self.index() != usize::MAX {
+            sel!(setupSeek:)
+        } else {
             return;
-        }
+        };
+        self.ivars().released.set(released);
         let Some(window) = self.window() else {
             return;
         };
@@ -91,7 +113,7 @@ impl Waveform {
         self.ivars().clicked.set(fraction.clamp(0., 1.));
         unsafe {
             NSApplication::sharedApplication(self.mtm()).sendAction_to_from(
-                sel!(setupSeek:),
+                action,
                 None,
                 Some(self),
             )
@@ -154,7 +176,15 @@ impl Waveform {
     }
 
     pub fn play(&self, progress: Option<f64>) {
-        let played = progress.map(|p| (p.clamp(0., 1.) * self.count() as f64).round() as usize);
+        let played = progress.map(|p| {
+            let count = self.count();
+            let index = (p.clamp(0., 1.) * count as f64).round() as usize;
+            if self.ivars().overview.get() {
+                index.min(count - 1)
+            } else {
+                index
+            }
+        });
         if self.ivars().played.replace(played) != played {
             self.setNeedsDisplay(true);
         }

@@ -11,11 +11,11 @@ objc2 = "0.6"
 crossbeam-utils = "0.8"
 dispatch2 = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication", "NSAttributedString",
+    "std", "block2", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityConstants", "NSCursor", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication", "NSAttributedString",
     "NSBezierPath", "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont",
     "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageView", "NSLayoutConstraint", "NSLevelIndicator", "NSLevelIndicatorCell", "NSMenu",
     "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSPopover", "NSResponder", "NSRunningApplication", "NSScreen", "NSSegmentedCell",
-    "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton",
+    "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton", "NSStringDrawing",
     "NSStatusItem", "NSSwitch", "NSText", "NSTextAttachment", "NSTextField", "NSView", "NSViewController", "NSVisualEffectView", "NSWindow",
     "NSWorkspace",
 ] }

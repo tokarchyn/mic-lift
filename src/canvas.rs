@@ -48,12 +48,21 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(mtm: MainThreadMarker) -> Self {
-        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., WIDTH, HEIGHT));
+        Self::with_height(mtm, HEIGHT)
+    }
+
+    pub fn with_height(mtm: MainThreadMarker, height: f64) -> Self {
+        let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0., 0., WIDTH, height));
         Self { view, mtm }
     }
 
     pub fn add(&self, item: &NSView, x: f64, row: f64, w: f64, h: f64) {
-        item.setFrame(rect(x, HEIGHT - row - h * 0.5, w, h));
+        item.setFrame(rect(
+            x,
+            self.view.bounds().size.height - row - h * 0.5,
+            w,
+            h,
+        ));
         self.view.addSubview(item);
     }
 
