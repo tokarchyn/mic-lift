@@ -82,10 +82,6 @@ impl Uninstall {
         }
     }
 
-    pub fn is_open(&self) -> bool {
-        self.screen.get().is_some()
-    }
-
     pub fn is_waiting(&self) -> bool {
         self.screen.get() == Some(Screen::Waiting)
     }

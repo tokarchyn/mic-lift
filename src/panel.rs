@@ -1,9 +1,9 @@
 use crate::{
     App,
-    canvas::{Canvas, set_icon},
+    canvas::Canvas,
     dsp::Settings,
-    hear::{Hear, Review},
-    help::{Help, Topic},
+    hear::{Bar, Hear, Review},
+    profile::{LARGEST_BOOST, Profile},
     stream::Levels,
     waveform::Waveform,
 };
@@ -15,7 +15,7 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
+    NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -32,7 +32,8 @@ const PEAK: &str = "PeakCeiling";
 const LOW_CUT: &str = "LowCut";
 const LIMITER: &str = "PeakLimiter";
 const KEYS: [&str; 7] = [MODE, BOOST, FLOOR, GOAL, PEAK, LOW_CUT, LIMITER];
-const SMART: isize = 0;
+const SMART: f64 = 0.;
+const FIXED: f64 = 1.;
 
 fn stored(key: &str) -> Option<f64> {
     let defaults = NSUserDefaults::standardUserDefaults();
@@ -72,6 +73,24 @@ fn store_profile(source: &str, values: [f64; 7]) {
     };
 }
 
+fn stored_profile(saved: impl Fn(&str) -> Option<f64>) -> Profile {
+    let plain = Profile::default();
+    let level =
+        |key, usual: i8| saved(key).map_or(usual, |value| value.round().clamp(-90., 0.) as i8);
+    let switch = |key, usual| saved(key).map_or(usual, |value| value != 0.);
+    Profile {
+        smart: saved(MODE).is_none_or(|mode| mode == SMART),
+        low_cut: switch(LOW_CUT, plain.low_cut),
+        limiter: switch(LIMITER, plain.limiter),
+        boost_tenths: saved(BOOST).map_or(plain.boost_tenths, |boost| {
+            (boost.clamp(0., LARGEST_BOOST) * 10.).round() as u16
+        }),
+        floor: level(FLOOR, plain.floor),
+        goal: level(GOAL, plain.goal),
+        ceiling: level(PEAK, plain.ceiling),
+    }
+}
+
 fn forget_unassigned() {
     let defaults = NSUserDefaults::standardUserDefaults();
     for key in KEYS {
@@ -89,13 +108,12 @@ pub const MARGIN: f64 = 28.;
 pub const FOOTER_HEIGHT: f64 = 72.;
 pub const FOOTER_ROW: f64 = HEIGHT - FOOTER_HEIGHT / 2.;
 const HOME_HEIGHT: f64 = 604.;
-const MAX_CONFIG_HEIGHT: f64 = 828.;
-const SETTINGS_HEIGHT: f64 = 264.;
 const LEFT: f64 = MARGIN + 47.;
 const RIGHT: f64 = WIDTH - MARGIN - 17.;
 const METER_WIDTH: f64 = 153.;
-fn configuration_height(available: f64) -> f64 {
-    (available - 16.).clamp(HEIGHT, MAX_CONFIG_HEIGHT)
+
+fn configuration_height(ideal: f64, available: f64) -> f64 {
+    ideal.min(available - 16.).max(HEIGHT)
 }
 
 pub fn accent() -> Retained<NSColor> {
@@ -120,6 +138,15 @@ pub fn title_row(root: &NSView) -> f64 {
     };
     let frame = button.convertRect_toView(button.bounds(), Some(root));
     root.bounds().size.height - frame.origin.y - frame.size.height / 2.
+}
+
+fn title_lights(root: &NSView) -> f64 {
+    root.window()
+        .and_then(|window| window.standardWindowButton(NSWindowButton::ZoomButton))
+        .map_or(62., |button| {
+            let frame = button.convertRect_toView(button.bounds(), Some(root));
+            frame.origin.x + frame.size.width
+        })
 }
 
 #[derive(Default)]
@@ -183,34 +210,13 @@ impl Meter {
     }
 }
 
-struct Slider {
-    control: Retained<NSSlider>,
-    value: Label,
-}
-
-impl Slider {
-    fn show(&self, db: i8, enabled: bool) {
-        self.control.setEnabled(enabled);
-        let opacity = if enabled { 1. } else { 0.45 };
-        self.control.setAlphaValue(opacity);
-        let text = if enabled {
-            format!("{db} dBFS")
-        } else {
-            "—".into()
-        };
-        self.value.setStringValue(&NSString::from_str(&text));
-    }
-}
-
 pub struct Panel {
     window: Retained<NSWindow>,
     root: Retained<NSView>,
     home: Retained<NSView>,
     configuration: Retained<NSView>,
+    name: Retained<NSView>,
     configuring: Cell<bool>,
-    preview_wave: Retained<Waveform>,
-    live_switch: Retained<NSSwitch>,
-    impact: Label,
     status: Label,
     enhancement: Retained<NSSwitch>,
     mute: Retained<NSSwitch>,
@@ -224,24 +230,13 @@ pub struct Panel {
     pub ignored: Retained<NSPopUpButton>,
     input: Meter,
     output: Meter,
-    help: Help,
-    mode: Retained<NSSegmentedControl>,
-    gain: Slider,
-    gain_label: Label,
-    gain_info: Retained<NSButton>,
-    smart_labels: [Label; 2],
-    floor: Slider,
-    goal: Slider,
-    peak: Slider,
-    low_cut: Retained<NSSwitch>,
-    limiter: Retained<NSSwitch>,
     hint: Label,
     activity: Retained<NSView>,
     rms: Label,
     boost: Label,
     reduction: Label,
     readouts: RefCell<ReadoutClock>,
-    settings: Cell<Settings>,
+    saved: Cell<Option<Profile>>,
     source_uid: RefCell<Option<String>>,
     pub hear: Hear,
 }
@@ -253,9 +248,6 @@ impl Panel {
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::FullSizeContentView;
-        let config_height = NSScreen::mainScreen(mtm).map_or(HEIGHT, |screen| {
-            configuration_height(screen.visibleFrame().size.height)
-        });
         let bounds = rect(0., 0., WIDTH, HOME_HEIGHT);
         // The delegate retains the window when it is closed from the title bar.
         let window = unsafe {
@@ -269,8 +261,8 @@ impl Panel {
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setDelegate(Some(ProtocolObject::from_ref(app)));
-        let name = crate::name();
-        window.setTitle(&NSString::from_str(&name));
+        let app_name = crate::name();
+        window.setTitle(&NSString::from_str(&app_name));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);
@@ -308,7 +300,7 @@ impl Panel {
         };
         let rule = NSColor::colorWithWhite_alpha(1., 0.1);
         surface(&header, rect(0., 0., WIDTH, 1.), &rule, 0.);
-        let title = NSTextField::labelWithString(&NSString::from_str(&name), mtm);
+        let title = NSTextField::labelWithString(&NSString::from_str(&app_name), mtm);
         title.setFont(Some(&NSFont::systemFontOfSize_weight(14., unsafe {
             NSFontWeightSemibold
         })));
@@ -316,26 +308,32 @@ impl Panel {
         let size = title.frame().size;
         let x = (WIDTH - size.width - 24.) / 2.;
         title.setFrameOrigin(NSPoint::new(x + 24., title_row + 1. - size.height / 2.));
-        header.addSubview(&title);
+        let name = NSView::initWithFrame(NSView::alloc(mtm), header.bounds());
+        header.addSubview(&name);
+        name.addSubview(&title);
         let mark = NSImageView::imageViewWithImage(&crate::icon::waveform(false, false, None), mtm);
         mark.setContentTintColor(Some(&accent()));
         mark.setFrame(rect(x, title_row - 9., 18., 18.));
-        header.addSubview(&mark);
+        name.addSubview(&mark);
 
         let home = Canvas::with_height(mtm, HOME_HEIGHT);
-        let config = Canvas::with_height(mtm, config_height);
+        let bar = Bar {
+            middle: title_row,
+            lights: title_lights(&root),
+        };
+        let config_height = NSScreen::mainScreen(mtm).map_or(HEIGHT, |screen| {
+            configuration_height(bar.page_height(), screen.visibleFrame().size.height)
+        });
+        let hear = Hear::new(Review::new(app, bar, config_height));
+        let configuration: Retained<NSView> = hear.ui().view.clone().into_super();
         // Keep navigation and the title bar together throughout the native resize.
         home.view
             .setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        config
-            .view
-            .setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        config
-            .view
-            .setFrameOrigin(NSPoint::new(0., HOME_HEIGHT - config_height));
-        config.view.setHidden(true);
+        configuration.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        configuration.setFrameOrigin(NSPoint::new(0., HOME_HEIGHT - config_height));
+        configuration.setHidden(true);
         root.addSubview(&home.view);
-        root.addSubview(&config.view);
+        root.addSubview(&configuration);
         let y = |row| HOME_HEIGHT - row;
         let group = |page: &Canvas, top, bottom| {
             page.surface(
@@ -413,20 +411,6 @@ impl Panel {
             home.add(&item, RIGHT + 3. - width, row, width, 26.);
             item
         };
-        let action = |name: &NSString, symbol, x, row, width, selector, color: &NSColor| {
-            let button = unsafe {
-                NSButton::buttonWithTitle_target_action(name, Some(app), Some(selector), mtm)
-            };
-            button.setBordered(false);
-            button.setImagePosition(NSCellImagePosition::ImageLeft);
-            button.setImageHugsTitle(true);
-            button.setContentTintColor(Some(color));
-            button.setFont(Some(&NSFont::systemFontOfSize(12.)));
-            set_icon(&button, symbol);
-            config.add(&button, x, row, width, 28.);
-            button
-        };
-
         let status = label(
             &home,
             "Your microphone is on",
@@ -445,7 +429,6 @@ impl Panel {
                 WIDTH - 2. * MARGIN - 12.,
                 y(103.) - y(171.),
             ),
-            usize::MAX,
         );
         home.view.addSubview(&wave);
         let warning = label(&home, "", MARGIN, 138., WIDTH - 2. * MARGIN, 13., false);
@@ -578,152 +561,15 @@ impl Panel {
         )));
         home.add(&configure, LEFT, 558., RIGHT - LEFT, 40.);
 
-        // Only the graph grows on taller displays. The controls keep their spacing.
-        let top = config_height - SETTINGS_HEIGHT;
-        let mut help = Help::new(mtm);
-        let review = Review::new(
-            app,
-            &mut help,
-            rect(0., SETTINGS_HEIGHT + 6., WIDTH, top - 6.),
-        );
-        config.view.addSubview(&review.view);
-        let preview_wave = review.live_wave.clone();
-        let hear = Hear::new(review);
-        group(&config, top, config_height - 20.);
-        heading(
-            &config,
-            "Live enhancement",
-            ns_string!("sparkles"),
-            top + 26.,
-        );
-        let live_switch = switch(&config, "Live enhancement", top + 26., sel!(toggle:));
-        let impact = label(
-            &config,
-            "Edits saved for later",
-            218.,
-            top + 26.,
-            140.,
-            12.,
-            false,
-        );
-        action(
-            ns_string!("Reset"),
-            "arrow.counterclockwise",
-            361.,
-            top + 26.,
-            66.,
-            sel!(reset:),
-            &secondary(),
-        )
-        .setToolTip(Some(ns_string!("Restore default audio settings")));
-        action(
-            ns_string!("Tune your voice…"),
-            "wand.and.stars",
-            438.,
-            top + 26.,
-            145.,
-            sel!(configure:),
-            &accent(),
-        )
-        .setToolTip(Some(ns_string!(
-            "Record a few short takes and compare Smart settings by ear."
-        )));
-        divider(&config, top + 52.);
-        let titles = top + 81.;
-        let [first, second, third] = [top + 127., top + 174., top + 221.];
-        let split = 416.;
-        let gain_end = 395.;
-        let processing_x = 438.;
-        config.surface(rect(split, 36., 1., SETTINGS_HEIGHT - 104.), &rule, 0.);
-        let mut setting_label = |topic: Topic, x, row, bold| {
-            let width = if bold { 145. } else { 105. };
-            let item = label(
-                &config,
-                topic.title(Settings::default()),
-                x,
-                row,
-                width,
-                13.,
-                bold,
-            );
-            let info = help.button(app, topic);
-            config.add(&info, x + item.fittingSize().width, row, 22., 22.);
-            (item, info)
-        };
-        setting_label(Topic::Gain, LEFT, titles, true);
-        let mode = unsafe {
-            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
-                &NSArray::from_slice(&[ns_string!("Smart"), ns_string!("Manual")]),
-                NSSegmentSwitchTracking::SelectOne,
-                Some(app),
-                Some(sel!(adjust:)),
-                mtm,
-            )
-        };
-        mode.setSegmentDistribution(NSSegmentDistribution::FillEqually);
-        mode.setAccessibilityLabel(Some(ns_string!("Voice gain mode")));
-        config.add(&mode, gain_end - 148., titles, 150., 28.);
-        let slider = |accessible: &str, x, end, row, min, max| {
-            let control = unsafe {
-                NSSlider::sliderWithValue_minValue_maxValue_target_action(
-                    min,
-                    min,
-                    max,
-                    Some(app),
-                    Some(sel!(adjust:)),
-                    mtm,
-                )
-            };
-            control.setContinuous(true);
-            control.setControlSize(NSControlSize::Small);
-            control.setTrackFillColor(Some(&accent()));
-            control.setAccessibilityLabel(Some(&NSString::from_str(accessible)));
-            let value_width = 70.;
-            config.add(&control, x, row, end - x - value_width, 20.);
-            Slider {
-                control,
-                value: readout(&config, end, row, value_width),
-            }
-        };
-        let (gain_label, gain_info) = setting_label(Topic::Boost, LEFT, first, false);
-        let gain = slider("Max boost in dB", 202., gain_end, first, 0., 60.);
-        gain.value.setTextColor(Some(&accent()));
-        let (floor_label, _) = setting_label(Topic::Threshold, LEFT, second, false);
-        let floor = slider(
-            "Boost threshold in dBFS",
-            202.,
-            gain_end,
-            second,
-            -90.,
-            -30.,
-        );
-        let (goal_label, _) = setting_label(Topic::Target, LEFT, third, false);
-        let goal = slider("Target loudness in dBFS", 202., gain_end, third, -30., -12.);
-
-        setting_label(Topic::Processing, processing_x, titles, true);
-        setting_label(Topic::Rumble, processing_x, first, false);
-        let low_cut = switch(&config, "Reduce rumble", first, sel!(adjust:));
-        setting_label(Topic::Limiter, processing_x, second, false);
-        let limiter = switch(&config, "Peak limiter", second, sel!(adjust:));
-        let peak = slider(
-            "Peak limiter ceiling in dBFS",
-            processing_x,
-            RIGHT,
-            third,
-            -12.,
-            -1.,
-        );
-
+        window.setAutorecalculatesKeyViewLoop(true);
         window.center();
         let panel = Self {
             window,
             root,
             home: home.view,
-            configuration: config.view,
+            configuration,
+            name,
             configuring: Cell::new(false),
-            live_switch,
-            preview_wave,
-            impact,
             status,
             enhancement,
             mute,
@@ -737,24 +583,13 @@ impl Panel {
             ignored,
             input,
             output,
-            help,
-            mode,
-            gain,
-            gain_label,
-            gain_info,
-            smart_labels: [floor_label, goal_label],
-            floor,
-            goal,
-            peak,
-            low_cut,
-            limiter,
             hint,
             activity,
             rms,
             boost,
             reduction,
             readouts: RefCell::default(),
-            settings: Cell::default(),
+            saved: Cell::default(),
             source_uid: RefCell::default(),
             hear,
         };
@@ -766,7 +601,7 @@ impl Panel {
     pub fn show(&self) {
         if !self.window.isVisible() || self.window.isMiniaturized() {
             self.wave.clear_peaks();
-            self.preview_wave.clear_peaks();
+            self.hear.ui().live_wave().clear_peaks();
         }
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
@@ -781,6 +616,29 @@ impl Panel {
             .occlusionState()
             .contains(NSWindowOcclusionState::Visible)
             && (!self.home.isHidden() || !self.configuration.isHidden())
+    }
+
+    pub fn takes_keys(&self, event: &NSEvent) -> bool {
+        let ours = event.window(self.window.mtm()).as_ref() == Some(&self.window);
+        ours && self.is_configuring()
+    }
+
+    pub fn is_configuring(&self) -> bool {
+        !self.configuration.isHidden()
+    }
+
+    fn focused(&self) -> Option<Retained<NSResponder>> {
+        let window: &NSResponder = &self.window;
+        self.window.firstResponder().filter(|first| &**first != window)
+    }
+
+    pub fn needs_space(&self) -> bool {
+        self.focused().is_some() && !self.hear.ui().has_focused_line()
+    }
+
+    pub fn needs_arrows(&self) -> bool {
+        self.focused()
+            .is_some_and(|control| control.downcast_ref::<NSButton>().is_none())
     }
 
     pub fn toggle_configuration(&self) {
@@ -814,6 +672,7 @@ impl Panel {
         }
         self.home.setHidden(hide_home);
         self.configuration.setHidden(hide_config);
+        self.name.setHidden(!hide_config);
         let mut frame = self.window.frame();
         let height = if !visible {
             HEIGHT
@@ -833,16 +692,8 @@ impl Panel {
         self.window.setFrame_display_animate(frame, true, motion);
         if !visible {
             self.wave.clear_peaks();
-            self.preview_wave.clear_peaks();
+            self.hear.ui().live_wave().clear_peaks();
         }
-    }
-
-    pub fn use_tuned(&self, settings: Settings) {
-        self.mode.setSelectedSegment(SMART);
-        self.gain.control.setDoubleValue(settings.boost().into());
-        self.floor.control.setDoubleValue(settings.floor.into());
-        self.goal.control.setDoubleValue(settings.goal.into());
-        self.adjust();
     }
 
     pub fn show_shortcut(&self, title: &str) {
@@ -851,10 +702,6 @@ impl Panel {
         frame.size.width = (self.shortcut.fittingSize().width + 12.).clamp(66., 265.);
         frame.origin.x = self.mute.frame().origin.x - 12. - frame.size.width;
         self.shortcut.setFrame(frame);
-    }
-
-    pub fn reset(&self) {
-        self.show_controls(|_| None);
     }
 
     pub fn use_source(&self, uid: Option<String>) -> bool {
@@ -871,47 +718,32 @@ impl Panel {
         let adopting = uid.is_some() && saved.is_none() && unassigned;
         let unknown = uid.is_none();
         self.source_uid.replace(uid);
-        match saved {
-            Some(profile) => self.show_controls(|key| number(&profile, key)),
-            None if adopting || unknown => self.show_controls(stored),
-            None => self.show_controls(|_| None),
-        }
+        let profile = match saved {
+            Some(profile) => stored_profile(|key| number(&profile, key)),
+            None if adopting || unknown => stored_profile(stored),
+            None => Profile::default(),
+        };
+        self.hear.load(profile);
+        self.saved.set(None);
+        self.save();
         if adopting {
             forget_unassigned();
         }
     }
 
-    fn show_controls(&self, saved: impl Fn(&str) -> Option<f64>) {
-        let s = Settings::default();
-        let value = |key, default: f64| saved(key).unwrap_or(default);
-        let mode = value(MODE, SMART as f64) as isize;
-        self.settings.set(Settings {
-            smart: mode == SMART,
-            ..self.settings()
-        });
-        self.mode.setSelectedSegment(mode);
-        self.gain
-            .control
-            .setDoubleValue(value(BOOST, s.boost().into()));
-        self.floor
-            .control
-            .setDoubleValue(value(FLOOR, s.floor.into()));
-        self.goal.control.setDoubleValue(value(GOAL, s.goal.into()));
-        self.peak.control.setDoubleValue(value(PEAK, s.peak.into()));
-        self.low_cut.setState(value(LOW_CUT, 0.) as isize);
-        self.limiter.setState(value(LIMITER, 1.) as isize);
-        self.adjust();
-    }
-
-    fn save(&self) {
+    pub fn save(&self) -> bool {
+        let profile = self.hear.profile();
+        if self.saved.replace(Some(profile)) == Some(profile) {
+            return false;
+        }
         let values = [
-            self.mode.selectedSegment() as f64,
-            self.gain.control.doubleValue(),
-            self.floor.control.doubleValue(),
-            self.goal.control.doubleValue(),
-            self.peak.control.doubleValue(),
-            self.low_cut.state() as f64,
-            self.limiter.state() as f64,
+            if profile.smart { SMART } else { FIXED },
+            profile.boost().into(),
+            profile.floor.into(),
+            profile.goal.into(),
+            profile.ceiling.into(),
+            f64::from(u8::from(profile.low_cut)),
+            f64::from(u8::from(profile.limiter)),
         ];
         match self.source_uid.borrow().as_deref() {
             Some(source) => store_profile(source, values),
@@ -921,62 +753,15 @@ impl Panel {
                 }
             }
         }
+        true
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.get()
+        self.hear.profile().settings()
     }
 
     pub fn show_help(&self, sender: &NSButton) {
-        self.help.show(sender, self.settings());
-    }
-
-    pub fn adjust(&self) {
-        let mut s = self.settings();
-        s.boost_tenths = (self.gain.control.doubleValue() * 10.).round() as u16;
-        let old_boost = s.boost_tenths;
-        s.switch_mode(self.mode.selectedSegment() == SMART);
-        if old_boost != s.boost_tenths {
-            self.gain.control.setDoubleValue(s.boost().into());
-        }
-        s.low_cut = self.low_cut.state() == 1;
-        s.floor = self.floor.control.doubleValue().round() as i8;
-        s.goal = self.goal.control.doubleValue().round() as i8;
-        s.peak = if self.limiter.state() == 1 {
-            self.peak.control.doubleValue().round() as i8
-        } else {
-            0
-        };
-        self.settings.set(s);
-        let high = !s.smart && s.boost() > 24.;
-        let name = Topic::Boost.title(s);
-        self.gain_label.setStringValue(&NSString::from_str(name));
-        self.gain
-            .control
-            .setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} in dB"))));
-        self.gain_info
-            .setAccessibilityLabel(Some(&NSString::from_str(&format!("About {name}"))));
-        self.gain_info.setFrameOrigin(NSPoint::new(
-            LEFT + self.gain_label.fittingSize().width,
-            self.gain_info.frame().origin.y,
-        ));
-        self.gain
-            .value
-            .setStringValue(&NSString::from_str(&format!("+{:.1} dB", s.boost())));
-        for label in &self.smart_labels {
-            label.setAlphaValue(if s.smart { 1. } else { 0.45 });
-        }
-        self.floor.show(s.floor, s.smart);
-        self.goal.show(s.goal, s.smart);
-        self.peak.show(s.peak, s.peak < 0);
-        let color = if high {
-            NSColor::systemOrangeColor()
-        } else {
-            secondary()
-        };
-        self.gain_label.setTextColor(Some(&color));
-        self.hear.apply(self.settings());
-        self.save();
+        self.hear.ui().show_help(sender, self.settings());
     }
 
     pub fn clear(&self) {
@@ -986,7 +771,7 @@ impl Panel {
             meter.update_value();
         }
         self.readouts.replace(ReadoutClock::default());
-        self.preview_wave.clear_peaks();
+        self.hear.ui().live_wave().clear_peaks();
         self.wave.clear_peaks();
         self.activity.setHidden(true);
         self.hint.setHidden(false);
@@ -994,7 +779,7 @@ impl Panel {
 
     pub fn show_mute(&self, off: bool, caveat: Option<&str>) {
         if off || caveat.is_some() {
-            self.preview_wave.clear_peaks();
+            self.hear.ui().live_wave().clear_peaks();
         }
         self.mute.setState(off.into());
         self.warning.setHidden(caveat.is_none());
@@ -1027,15 +812,9 @@ impl Panel {
 
     pub fn set_status(&self, message: &NSString, live: bool, on: bool, pending: bool) {
         self.live.set(live);
-        for control in [&self.enhancement, &self.live_switch] {
-            control.setEnabled(!pending);
-            control.setState(on.into());
-        }
-        self.impact.setStringValue(if live {
-            ns_string!("Edits saved and live")
-        } else {
-            ns_string!("Edits saved for later")
-        });
+        self.enhancement.setEnabled(!pending);
+        self.enhancement.setState(on.into());
+        self.hear.set_live(live);
         self.update_heading();
         self.status.setToolTip(on.then_some(message));
         if on {
@@ -1067,8 +846,8 @@ impl Panel {
 
     fn show_peak(&self, peak: f32, enhanced: bool) {
         self.wave.push_peak(peak, enhanced);
-        if !self.preview_wave.isHidden() && self.mute.state() == 0 {
-            self.preview_wave.push_peak(peak, enhanced);
+        if !self.hear.ui().live_wave().isHidden() && self.mute.state() == 0 {
+            self.hear.ui().live_wave().push_peak(peak, enhanced);
         }
     }
 
@@ -1117,13 +896,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configuration_leaves_room_for_the_graph_on_short_displays() {
+    fn configuration_fits_short_displays_and_never_grows_past_its_design() {
         for available in [640., 700., 820., 1080.] {
-            let height = configuration_height(available);
+            let height = configuration_height(734., available);
             assert!(height <= available - 16.);
-            assert!(height - SETTINGS_HEIGHT - 6. >= 344.);
-            assert!(height > HOME_HEIGHT);
+            assert!((HEIGHT..=734.).contains(&height));
         }
+    }
+
+    #[test]
+    fn saved_settings_survive_and_missing_ones_use_the_defaults() {
+        assert_eq!(stored_profile(|_| None), Profile::default());
+        let saved = |key: &str| match key {
+            MODE => Some(1.),
+            BOOST => Some(24.04),
+            FLOOR => Some(-85.4),
+            PEAK => Some(-3.),
+            LIMITER => Some(0.),
+            _ => None,
+        };
+        let profile = stored_profile(saved);
+        assert!(!profile.smart && !profile.limiter);
+        assert_eq!((profile.boost_tenths, profile.floor), (240, -85));
+        assert_eq!((profile.ceiling, profile.settings().peak), (-3, 0));
+        assert_eq!(profile.goal, Profile::default().goal);
     }
 
     #[test]

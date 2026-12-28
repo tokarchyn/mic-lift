@@ -1,6 +1,11 @@
 [unreleased]
 new = [
-  "The main window is smaller. Open Configure enhancement to adjust your sound and see how Mic Lift boosts your voice and limits peaks. Record up to 15 seconds with pauses, zoom in on a word and compare Original and Enhanced as you adjust your settings.",
+  "The main window is smaller, and Configure enhancement has a page of its own. Record up to 15 seconds from the source microphone and see your voice as a graph, with your microphone in grey, what Mic Lift adds in blue and what the limiter takes off in orange. Ceiling, Target and Threshold are lines you drag on it.",
+  "Tune automatically fits every setting to your recording in one click and says what changed or what holds it back. It replaces the Tune your voice pages. Undo tuning brings back your settings.",
+  "Mic Lift splits your recording into normal, quiet and loud parts and the room between them. Click one to loop it and hear your changes as you adjust.",
+  "A line under the graph says how much Mic Lift adds to each part and why, and points to the setting that decided it.",
+  "Undo and redo changes to your settings with ⌘Z and ⇧⌘Z. Reset can be undone too.",
+  "Manual is now called Fixed.",
 ]
 
 [[release]]

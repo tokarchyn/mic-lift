@@ -9,12 +9,10 @@ use objc2_foundation::{MainThreadMarker, NSRectEdge, NSString, ns_string};
 
 #[derive(Clone, Copy)]
 pub enum Topic {
-    Recording,
-    Gain,
+    Mode,
     Boost,
     Threshold,
     Target,
-    Processing,
     Rumble,
     Limiter,
 }
@@ -28,14 +26,12 @@ struct CopyText {
 impl Topic {
     pub fn title(self, settings: Settings) -> &'static str {
         match self {
-            Self::Recording => "Recording graph",
-            Self::Gain => "Voice gain",
+            Self::Mode => "Smart and Fixed",
             Self::Boost if settings.smart => "Max boost",
             Self::Boost if settings.boost() > 24. => "High boost",
             Self::Boost => "Fixed boost",
             Self::Threshold => "Boost threshold",
             Self::Target => "Target loudness",
-            Self::Processing => "Audio processing",
             Self::Rumble => "Reduce rumble",
             Self::Limiter => "Peak limiter",
         }
@@ -43,40 +39,30 @@ impl Topic {
 
     fn text(self, smart: bool) -> CopyText {
         match self {
-            Self::Recording => CopyText {
-                symbol: "chart.xyaxis.line",
-                explanation: "Input shows your voice before gain. Held level remembers louder words. Output shows what you hear. Smart chooses a boost, then eases the applied gain toward it. Limiter cut shows how much the limiter takes back.",
-                example: "Say a loud word, then a soft one. Click the soft word and zoom in. While the held level is high, Smart keeps the boost low. Use the arrow keys to step 1 ms and Space to play or pause.",
-            },
-            Self::Gain => CopyText {
+            Self::Mode => CopyText {
                 symbol: "waveform",
-                explanation: "Smart adds more volume when you speak softly and backs off as you get louder. Manual adds the same amount to every sound.",
-                example: "If you lean back during a call, Smart can lift your quieter words. Manual leaves the difference in volume intact.",
+                explanation: "Smart adds more volume when you speak softly and backs off as you get louder. Fixed adds the same amount to every sound.",
+                example: "If you lean back during a call, Smart can lift your quieter words. Fixed leaves the difference in volume intact.",
             },
             Self::Boost if smart => CopyText {
                 symbol: "speaker.wave.3",
                 explanation: "This sets the most volume Smart can add. It uses less when your voice is already loud enough.",
-                example: "If quiet words are hard to hear and Boost keeps hitting this limit, raise it a little. Listen for extra room noise.",
+                example: "If quiet words are hard to hear and get all of your Max boost, raise it a little. Listen for extra room noise.",
             },
             Self::Boost => CopyText {
                 symbol: "speaker.wave.3",
-                explanation: "Manual adds this much gain to everything the microphone picks up. High gain can make room noise louder and trigger the limiter often.",
+                explanation: "Fixed adds this much volume to everything the microphone picks up. A high boost can make room noise louder and trigger the limiter often.",
                 example: "Adding 6 dB lifts your voice and a computer fan by the same amount. Switch to Smart to ease off during pauses.",
             },
             Self::Threshold => CopyText {
                 symbol: "waveform.path",
-                explanation: "Smart starts adding volume above this input level. Below it, the extra boost fades away. You can still hear the original sound.",
-                example: "If a computer fan or room hiss gets louder between words, check Input RMS during a pause. Set the threshold a few dB above it.",
+                explanation: "Smart starts adding volume above this level. Below it, the extra boost fades away. You can still hear the original sound.",
+                example: "If a computer fan or room hiss gets louder between words, drag Threshold a little above the grey bars in the pauses.",
             },
             Self::Target => CopyText {
                 symbol: "scope",
-                explanation: "Smart aims for this average voice level. It adds less gain as you approach the target. Brief peaks can still go higher.",
-                example: "If you sound too quiet on calls, try raising the target from −18 to −15 dBFS.",
-            },
-            Self::Processing => CopyText {
-                symbol: "slider.horizontal.3",
-                explanation: "Mic Lift can reduce deep bass before boosting your voice and limit peaks afterward. Both controls work in Smart and Manual.",
-                example: "Try Reduce rumble for a low, steady hum and Peak limiter for a sudden cough or laugh.",
+                explanation: "Smart aims for this average voice level. It adds less as you approach the target. Brief peaks can still go higher.",
+                example: "If you sound too quiet on calls, try raising the target from −18 to −15 dBFS.",
             },
             Self::Rumble => CopyText {
                 symbol: "wind",
@@ -85,8 +71,8 @@ impl Topic {
             },
             Self::Limiter => CopyText {
                 symbol: "speaker.wave.2",
-                explanation: "The limiter briefly turns down sudden loud sounds. Use the slider to set the highest output level it allows. With the limiter off, a guard still caps peaks at 0 dBFS.",
-                example: "Set the slider to −2 dBFS. If a cough or laugh would reach 0 dBFS, the limiter turns it down by 2 dB, then lets the volume recover.",
+                explanation: "The limiter briefly turns down sudden loud sounds. Drag Ceiling to set the highest level it allows. With the limiter off, a guard still caps peaks at 0 dBFS.",
+                example: "Set Ceiling to −2 dBFS. If a cough or laugh would reach 0 dBFS, the limiter turns it down by 2 dB, then lets the volume recover.",
             },
         }
     }
@@ -136,6 +122,14 @@ impl Help {
             topic.title(Settings::default())
         ))));
         button
+    }
+
+    pub fn close(&self) -> bool {
+        let open = self.popover.isShown();
+        if open {
+            self.popover.close();
+        }
+        open
     }
 
     pub fn show(&self, sender: &NSButton, settings: Settings) {

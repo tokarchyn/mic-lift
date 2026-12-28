@@ -6,45 +6,26 @@ fn amplitude(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
 
-#[test]
-fn sample_switch_keeps_time_and_stops_at_section_end() {
-    let state = Arc::new(Playback::default());
-    let mut speaker = Speaker {
-        state: state.clone(),
-        clips: vec![
-            Arc::new(vec![0., 0.5, 1., 1.]),
-            Arc::new(vec![0., -0.5, -1., 1.]),
-        ],
-        position: 0.,
-        step: 0.5,
-        end: 3,
-    };
-    let mut out = [0.; 4];
-    unsafe { speaker.process(&[buffer(&mut out, 2)]).unwrap() };
-    assert_eq!(out, [0., 0., 0.25, 0.25]);
-    assert_eq!(state.position.load(Relaxed), 1);
-    state.clip.store(1, Relaxed);
-    unsafe { speaker.process(&[buffer(&mut out, 2)]).unwrap() };
-    assert_eq!(out, [-0.5, -0.5, -0.75, -0.75]);
-    assert!(!state.finished.load(Relaxed));
-    unsafe { speaker.process(&[buffer(&mut out, 1)]).unwrap() };
-    assert_eq!(out, [-1., -1., 0., 0.]);
-    assert_eq!(state.position.load(Relaxed), 3);
-    assert!(state.finished.load(Relaxed));
+fn rendered(clip: &[f32], settings: Settings) -> Vec<f32> {
+    let mut processor = Processor::new(48000., settings);
+    clip.iter().map(|&x| processor.process(x)).collect()
 }
 
 fn booth(clip: &[f32], settings: Settings, output_rate: f64) -> (Booth, Arc<Rehearsal>) {
     let state = Arc::<Rehearsal>::default();
     state.settings.store(settings);
     let clip = Arc::new(clip.to_vec());
-    (Booth::new(state.clone(), clip, 48000., output_rate, 0), state)
+    (
+        Booth::new(state.clone(), clip, 48000., output_rate, 0, None),
+        state,
+    )
 }
 
 #[test]
 fn preview_sounds_like_the_live_settings_on_every_channel() {
     let clip: Vec<f32> = (0..9600).map(|i| 0.05 * (0.04 * i as f32).sin()).collect();
     let settings = Settings::default();
-    let expected = crate::tune::render(&clip, 48000., settings, 2400).samples;
+    let expected = rendered(&clip, settings);
     let (mut booth, state) = booth(&clip, settings, 48000.);
     let mut heard = vec![];
     while !state.finished.load(Relaxed) {
@@ -108,12 +89,106 @@ fn seeking_preserves_the_gain_history_and_limiter_delay() {
     for start in [1, 9600, 9800, 12000, 23999] {
         let state = Arc::<Rehearsal>::default();
         state.settings.store(settings);
-        let mut seek = Booth::new(state.clone(), Arc::new(clip.clone()), 48000., 48000., start);
+        let mut seek = Booth::new(
+            state.clone(),
+            Arc::new(clip.clone()),
+            48000.,
+            48000.,
+            start,
+            None,
+        );
         let mut part = vec![0.; (clip.len() - start).min(1000)];
         unsafe { seek.process(&[buffer(&mut part, 1)]).unwrap() };
         let at = start + LOOK + 1;
         assert_eq!(part, all[at..at + part.len()]);
         assert_eq!(state.position.load(Relaxed), start + part.len());
+    }
+}
+
+#[test]
+fn a_looped_part_sounds_the_same_every_time_and_never_finishes() {
+    let mut clip: Vec<f32> = (0..48000).map(|i| 0.02 * (0.04 * i as f32).sin()).collect();
+    clip[4000..9000].iter_mut().for_each(|x| *x *= 20.);
+    let settings = Settings::default();
+    let whole = rendered(&clip, settings);
+    let state = Arc::<Rehearsal>::default();
+    state.settings.store(settings);
+    let part = 9600..24000;
+    let mut booth = Booth::new(
+        state.clone(),
+        Arc::new(clip),
+        48000.,
+        48000.,
+        part.start + 1200,
+        Some(part.clone()),
+    );
+    let mut play = |count: usize| {
+        let mut heard = vec![0.; count];
+        unsafe { booth.process(&[buffer(&mut heard, 1)]).unwrap() };
+        assert!(part.contains(&state.position.load(Relaxed)));
+        assert!(!state.finished.load(Relaxed));
+        heard
+    };
+    play(part.len() - 1200);
+    let (first, second) = (play(part.len()), play(part.len()));
+    assert_eq!(first, second);
+    assert_eq!(first[0], 0.);
+    let delayed = &whole[part.start + LOOK..];
+    assert_eq!(first[300..14000], delayed[300..14000]);
+
+    state.settings.store(Settings::UNTOUCHED);
+    let quiet = play(part.len());
+    assert!(quiet[9600..].iter().all(|x| x.abs() < 0.021));
+}
+
+#[test]
+fn a_changed_setting_never_bursts_at_the_start_of_the_next_lap() {
+    let clip: Vec<f32> = (0..48000).map(|i| 0.002 * (0.04 * i as f32).sin()).collect();
+    let boosted = Settings {
+        floor: -72,
+        ..Settings::default()
+    };
+    let gated = Settings {
+        floor: -45,
+        ..Settings::default()
+    };
+    let loudest = |part: &[f32]| part.iter().fold(0_f32, |most, x| most.max(x.abs()));
+    for next in [gated, Settings::UNTOUCHED] {
+        let state = Arc::<Rehearsal>::default();
+        state.settings.store(boosted);
+        let lap = 19200..38400;
+        let start = lap.start;
+        let mut booth =
+            Booth::new(state.clone(), Arc::new(clip.clone()), 48000., 48000., start, Some(lap));
+        let mut play = |count: usize| {
+            let mut heard = vec![0.; count];
+            unsafe { booth.process(&[buffer(&mut heard, 1)]).unwrap() };
+            heard
+        };
+        assert!(loudest(&play(9600)) > 0.004);
+        state.settings.store(next);
+        play(9600);
+        assert!(loudest(&play(4800)) < 0.0022);
+    }
+}
+
+#[test]
+fn a_loop_from_the_very_start_keeps_its_place() {
+    let clip = vec![0.05; 9600];
+    let state = Arc::<Rehearsal>::default();
+    let mut booth = Booth::new(
+        state.clone(),
+        Arc::new(clip),
+        48000.,
+        48000.,
+        0,
+        Some(0..4800),
+    );
+    for lap in 0..3 {
+        let mut heard = vec![0.; 4800];
+        unsafe { booth.process(&[buffer(&mut heard, 1)]).unwrap() };
+        assert_eq!(heard[0], 0., "lap {lap}");
+        assert!(heard[2400] > 0.04, "lap {lap}");
     }
 }
 
@@ -131,7 +206,7 @@ fn preview_keeps_its_speed_at_any_output_rate() {
 }
 
 #[test]
-fn switching_to_manual_resets_large_boost_only_once() {
+fn switching_to_fixed_resets_large_boost_only_once() {
     for (boost, expected) in [(240, 240), (241, 156), (600, 156)] {
         let mut s = Settings {
             boost_tenths: boost,

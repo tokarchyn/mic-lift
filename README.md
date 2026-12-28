@@ -34,7 +34,7 @@
 
 - 🔒 **Private.** Your voice never leaves the Mac. No account, no tracking.
   The only time Mic Lift goes online is to check GitHub for a new version.
-- 🪶 **Tiny and native.** A 1.5 MB Mac app written in Rust. No Electron,
+- 🪶 **Tiny and native.** A 1.6 MB Mac app written in Rust. No Electron,
   no web view.
 - 💙 **Free and open source.** GPL-3.0. No trial, no subscription.
 
@@ -55,14 +55,14 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/enhancement.png" width="100%" alt="The Enhancement card with Smart voice gain, Reduce rumble and the peak limiter">
+      <img src="docs/images/enhancement.png" width="100%" alt="The Enhancement card with the levels of the source microphone and the enhanced output">
       <h3>Lift a quiet voice</h3>
       Smart boost lifts your quieter words and backs off as you get louder. <b>Reduce rumble</b> softens desk bumps and air conditioners, and the <b>peak limiter</b> catches sudden coughs and laughs. It works in every app through Mic Lift Enhanced, a virtual microphone that becomes the Mac microphone while enhancement is on.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/tune.png" width="100%" alt="Tune your voice comparing several samples of the same recording">
-      <h3>Tune your voice by ear</h3>
-      Record a moment of silence, your normal, quiet and loud voice, and a few short words. Mic Lift turns them into up to six versions of the same clip, you pick the one that sounds best, and Mic Lift saves it for that microphone.
+      <img src="docs/images/tune.png" width="100%" alt="A recording shown as a graph of grey bars with the boost in blue, split into normal, quiet and loud parts">
+      <h3>Tune it to your voice</h3>
+      Record yourself talking normally, quietly and loud, and see what Mic Lift does to each. <b>Tune automatically</b> fits every setting to your recording, or adjust them yourself while you listen. Mic Lift saves the result for that microphone.
     </td>
   </tr>
 </table>

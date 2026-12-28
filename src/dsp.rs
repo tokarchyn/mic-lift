@@ -3,7 +3,7 @@ use std::f64::consts::{PI, SQRT_2};
 
 pub const LOOK: usize = 192;
 
-// One atomic snapshot per output buffer, including the Smart → Manual gain reset.
+// One atomic snapshot per output buffer, including the Smart → Fixed gain reset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(align(8))]
 pub struct Settings {
@@ -62,6 +62,7 @@ fn amplitude(db: f32) -> f32 {
     (db / 6.020_6).exp2()
 }
 
+#[derive(Clone, Copy)]
 struct LowCut {
     b: f64,
     a1: f64,
@@ -103,6 +104,22 @@ struct Limiter {
     gain: f32,
 }
 
+impl Clone for Limiter {
+    fn clone(&self) -> Self {
+        let mut copy = Self::new();
+        copy.clone_from(self);
+        copy
+    }
+
+    fn clone_from(&mut self, saved: &Self) {
+        self.peaks.clear();
+        self.peaks.extend(&saved.peaks);
+        self.delay = saved.delay;
+        self.time = saved.time;
+        self.gain = saved.gain;
+    }
+}
+
 impl Limiter {
     fn new() -> Self {
         Self {
@@ -111,6 +128,12 @@ impl Limiter {
             time: 0,
             gain: 1.0,
         }
+    }
+
+    fn rescale(&mut self, by: f32) {
+        self.delay.iter_mut().for_each(|sample| *sample *= by);
+        self.peaks.iter_mut().for_each(|(_, peak)| *peak *= by);
+        self.gain = 1.0;
     }
 
     fn process(&mut self, sample: f32, ceiling: f32) -> f32 {
@@ -144,13 +167,14 @@ impl Limiter {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Peaks {
     pub input: f32,
     pub output: f32,
     pub reduction: f32,
 }
 
+#[derive(Clone)]
 pub struct Processor {
     settings: Settings,
     ceiling: f32,
@@ -195,6 +219,25 @@ impl Processor {
     pub fn configure(&mut self, settings: Settings) {
         self.settings = settings;
         self.ceiling = amplitude(settings.peak.into());
+    }
+
+    pub fn rewind(&mut self, saved: &Self) {
+        self.limiter.clone_from(&saved.limiter);
+        self.filter = saved.filter;
+        self.countdown = saved.countdown;
+        self.power = saved.power;
+        self.slow_power = saved.slow_power;
+        self.peak = saved.peak;
+        self.wanted = saved.wanted;
+        self.speed = saved.speed;
+        self.rms_db = saved.rms_db;
+        self.applied_db = saved.applied_db;
+        if self.settings != saved.settings {
+            self.update_gain();
+            self.applied_db = self.wanted;
+            self.limiter
+                .rescale(amplitude(self.applied_db - saved.applied_db));
+        }
     }
 
     // The recording graph reads these from its own offline processor.

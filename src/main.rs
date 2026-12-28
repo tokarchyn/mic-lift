@@ -10,11 +10,11 @@ mod install;
 mod mute;
 mod page;
 mod panel;
-mod setup;
+mod plate;
+mod profile;
 mod shortcut;
 mod stream;
 mod tray;
-mod tune;
 mod uninstall;
 mod update;
 mod waveform;
@@ -23,6 +23,7 @@ use audio::{Monitor, Pipe};
 use block2::RcBlock;
 use devices::{Listener, Microphone, Route};
 use driver::{Driver, Progress};
+use hear::Key;
 use install::Install;
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
@@ -37,14 +38,12 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSString, NSTimer, NSUserDefaults, ns_string,
 };
 use panel::Panel;
-use setup::Setup;
 use shortcut::{Shortcut, Typed};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 use tray::Tray;
 use uninstall::Uninstall;
-use waveform::Waveform;
 
 const HOLD_INTERVAL: f64 = 2.0;
 const SECOND_LOOK: f64 = 0.5;
@@ -53,7 +52,6 @@ const SECOND_LOOK: f64 = 0.5;
 struct State {
     panel: OnceCell<Panel>,
     tray: OnceCell<Tray>,
-    setup: OnceCell<Setup>,
     install: OnceCell<Install>,
     install_timer: RefCell<Option<Retained<NSTimer>>>,
     uninstall: OnceCell<Uninstall>,
@@ -84,7 +82,6 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _: &NSNotification) {
             self.ivars().panel.get_or_init(|| Panel::new(self, source_key()));
-            self.ivars().setup.get_or_init(|| Setup::new(self, self.panel().root()));
             self.ivars().install.get_or_init(|| Install::new(self, self.panel().root()));
             self.ivars().uninstall.get_or_init(|| Uninstall::new(self, self.panel().root()));
             self.ivars().tray.get_or_init(|| Tray::new(self));
@@ -135,7 +132,7 @@ define_class!(
                 self.use_shortcut();
             }
             self.panel().close();
-            self.leave_setup();
+            self.sync_ticker();
             if !self.install_page().is_waiting() {
                 self.leave_install();
             }
@@ -146,6 +143,12 @@ define_class!(
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn window_occlusion(&self, _: &NSNotification) { self.sync_monitor(); }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_miniaturized(&self, _: &NSNotification) {
+            self.panel().hear.stop();
+            self.sync_ticker();
+        }
     }
 
     unsafe impl NSMenuDelegate for App {
@@ -236,8 +239,10 @@ define_class!(
 
         #[unsafe(method(reset:))]
         fn reset(&self, _: &AnyObject) {
-            self.panel().reset();
-            self.apply();
+            if !self.is_second_click() {
+                self.panel().hear.reset();
+                self.keep_changes();
+            }
         }
 
         #[unsafe(method(settingHelp:))]
@@ -246,46 +251,51 @@ define_class!(
         }
 
         #[unsafe(method(adjust:))]
-        fn adjust(&self, _: &AnyObject) {
-            self.panel().adjust();
-            self.apply();
+        fn adjust(&self, sender: &NSControl) {
+            self.panel().hear.adjust(sender);
+            self.keep_changes();
         }
 
         #[unsafe(method(toggleConfiguration:))]
         fn toggle_configuration(&self, _: &AnyObject) {
-            if self.ivars().recording.get() {
-                self.use_shortcut();
-            }
-            self.panel().toggle_configuration();
-            self.sync_ticker();
+            self.toggle_page();
         }
 
         #[unsafe(method(hearListen:))]
         fn hear_listen(&self, _: &AnyObject) {
             self.panel().hear.listen();
-        }
-
-        #[unsafe(method(hearZoom:))]
-        fn hear_zoom(&self, _: &AnyObject) {
-            self.panel().hear.zoom();
-        }
-
-        #[unsafe(method(hearSeek:))]
-        fn hear_seek(&self, graph: &hear::Graph) {
-            let (position, released) = graph.selection();
-            self.panel().hear.seek(position, released);
             self.sync_ticker();
         }
 
-        #[unsafe(method(hearOverview:))]
-        fn hear_overview(&self, wave: &Waveform) {
-            self.panel().hear.seek_overview(wave);
+        #[unsafe(method(hearGraph:))]
+        fn hear_graph(&self, graph: &hear::Graph) {
+            self.panel().hear.answer(graph);
+            self.keep_changes();
+        }
+
+        #[unsafe(method(hearPart:))]
+        fn hear_part(&self, button: &NSButton) {
+            self.panel().hear.play_part(button.tag() as usize);
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(hearTune:))]
+        fn hear_tune(&self, _: &AnyObject) {
+            if !self.is_second_click() {
+                self.panel().hear.tune();
+                self.keep_changes();
+            }
+        }
+
+        #[unsafe(method(hearCancel:))]
+        fn hear_cancel(&self, _: &AnyObject) {
+            self.panel().hear.cancel();
             self.sync_ticker();
         }
 
         #[unsafe(method(hearRecord:))]
         fn hear_record(&self, _: &AnyObject) {
-            self.panel().hear.record(heard_source);
+            self.panel().hear.record(recording_source);
             self.sync_ticker();
         }
 
@@ -358,98 +368,18 @@ define_class!(
             }
         }
 
-        #[unsafe(method(configure:))]
-        fn configure(&self, _: &AnyObject) {
-            self.setup().open(self.panel().settings());
-            self.show_home(false);
-        }
-
-        #[unsafe(method(setupCancel:))]
-        fn setup_cancel(&self, _: &AnyObject) {
-            if self.setup().cancel_retake() {
-                self.sync_ticker();
-            } else {
-                self.leave_setup();
-            }
-        }
-
-        #[unsafe(method(setupRecord:))]
-        fn setup_record(&self, _: &AnyObject) {
-            self.setup().record(recording_source);
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupStep:))]
-        fn setup_step(&self, button: &NSButton) {
-            self.setup().select_take(button.tag() as usize);
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupRedo:))]
-        fn setup_redo(&self, _: &AnyObject) {
-            self.setup().redo(recording_source);
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupPlay:))]
-        fn setup_play(&self, button: &NSButton) {
-            self.setup().play(button.tag() as usize);
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupSeek:))]
-        fn setup_seek(&self, wave: &Waveform) {
-            self.setup().seek(wave.index(), wave.clicked());
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupLike:))]
-        fn setup_like(&self, button: &NSButton) {
-            self.setup().like(button.tag() as usize);
-        }
-
-        #[unsafe(method(setupSection:))]
-        fn setup_section(&self, control: &NSSegmentedControl) {
-            self.setup().section(control.selectedSegment() as usize);
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupDetails:))]
-        fn setup_details(&self, _: &AnyObject) { self.setup().toggle_details(); }
-
-        #[unsafe(method(setupNarrow:))]
-        fn setup_narrow(&self, _: &AnyObject) {
-            self.setup().narrow();
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupBack:))]
-        fn setup_back(&self, _: &AnyObject) {
-            self.setup().back();
-            self.sync_ticker();
-        }
-
-        #[unsafe(method(setupChoose:))]
-        fn setup_choose(&self, _: &AnyObject) {
-            if let Some(settings) = self.setup().chosen() {
-                self.panel().use_tuned(settings);
-                self.apply();
-                self.leave_setup();
-            }
-        }
-
         #[unsafe(method(trackPlayback:))]
         fn track_playback(&self, _: &NSTimer) {
             self.panel().hear.track();
+            if !self.panel().hear.is_moving() {
+                self.sync_ticker();
+            }
         }
 
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) {
-            if self.setup().busy() {
-                self.setup().tick();
-            }
             self.panel().hear.tick();
-            self.sync_ticker();
+            self.keep_changes();
         }
 
         #[unsafe(method(refresh:))]
@@ -576,41 +506,19 @@ fn allow_recording() -> Result<(), String> {
     }
 }
 
-fn recordable(mic: u32, role: &str) -> Result<(u32, f64), String> {
-    let rate = devices::input_rate(mic)
-        .ok_or_else(|| format!("Set the {role} to mono or stereo in Audio MIDI Setup."))?;
-    if devices::is_muted(mic) == Some(true) {
-        return Err(format!("The {role} is muted. Unmute it, then start recording again."));
-    }
-    Ok((mic, rate))
+fn source_microphone() -> Option<u32> {
+    devices::source(chosen_source().as_deref())
 }
 
 fn recording_source() -> Result<(u32, f64), String> {
     allow_recording()?;
-    let mic = devices::source(chosen_source().as_deref())
-        .ok_or("Choose a source microphone on the main page first.")?;
-    recordable(mic, "source microphone")
-}
-
-fn heard_microphone() -> Option<u32> {
-    if enhancing() {
-        devices::source(chosen_source().as_deref())
-    } else {
-        devices::system_microphone().filter(|&mic| Some(mic) != devices::enhanced())
+    let mic = source_microphone().ok_or("Choose a source microphone on the main page first.")?;
+    let rate = devices::input_rate(mic)
+        .ok_or("Set the source microphone to mono or stereo in Audio MIDI Setup.")?;
+    if devices::is_muted(mic) == Some(true) {
+        return Err("The source microphone is muted. Unmute it, then start recording again.".into());
     }
-}
-
-fn heard_source() -> Result<(u32, f64), String> {
-    if enhancing() {
-        return recording_source();
-    }
-    allow_recording()?;
-    let mic = heard_microphone().ok_or(if devices::system_microphone().is_some() {
-        "Mic Lift Enhanced is silent while Enhancement is off. Turn it on to hear yourself."
-    } else {
-        "Connect a microphone, then start recording again."
-    })?;
-    recordable(mic, "Mac microphone")
+    Ok((mic, rate))
 }
 
 impl App {
@@ -620,9 +528,6 @@ impl App {
     fn tray(&self) -> &Tray {
         self.ivars().tray.get().unwrap()
     }
-    fn setup(&self) -> &Setup {
-        self.ivars().setup.get().unwrap()
-    }
     fn install_page(&self) -> &Install {
         self.ivars().install.get().unwrap()
     }
@@ -630,16 +535,10 @@ impl App {
         self.ivars().uninstall.get().unwrap()
     }
 
-    fn leave_setup(&self) {
-        self.setup().close();
-        self.sync_ticker();
-        let covered = self.install_page().is_open() || self.uninstall_page().is_open();
-        self.show_home(!covered);
-    }
-
     fn show_home(&self, visible: bool) {
         if !visible {
             self.panel().hear.stop();
+            self.sync_ticker();
         }
         self.panel().show_home(visible);
         self.sync_monitor();
@@ -658,8 +557,6 @@ impl App {
 
     fn offer_install(&self) {
         if !self.install_page().is_waiting() && !self.uninstall_page().is_waiting() {
-            self.setup().close();
-            self.sync_ticker();
             self.leave_uninstall();
             self.install_page().offer(driver::status());
             self.show_home(false);
@@ -681,8 +578,6 @@ impl App {
 
     fn offer_uninstall(&self) {
         if !self.uninstall_page().is_waiting() {
-            self.setup().close();
-            self.sync_ticker();
             self.stop_install_watch();
             self.install_page().close();
             self.uninstall_page().offer();
@@ -770,13 +665,13 @@ impl App {
         // Only the recording playhead needs display-rate updates. Keep
         // device polling and recording on their existing slower timer.
         let mut playhead = self.ivars().playhead.borrow_mut();
-        if self.panel().hear.graph_playing() {
+        if self.panel().hear.is_moving() {
             playhead.get_or_insert_with(|| self.timer(1. / 60., sel!(trackPlayback:), true));
         } else if let Some(timer) = playhead.take() {
             timer.invalidate();
         }
         let mut ticker = self.ivars().ticker.borrow_mut();
-        if self.setup().busy() || self.panel().hear.busy() {
+        if self.panel().hear.is_busy() {
             ticker.get_or_insert_with(|| self.repeating(sel!(tick:)));
         } else if let Some(timer) = ticker.take() {
             timer.invalidate();
@@ -821,18 +716,15 @@ impl App {
             }
             popup.selectItemAtIndex(0);
         }
-        self.setup()
-            .show_source(title.as_deref().unwrap_or("No microphone selected"));
         self.panel().source.setToolTip(Some(&NSString::from_str(
             title.as_deref().unwrap_or("Choose a source microphone"),
         )));
         if self.panel().use_source(source_key()) {
             self.panel().clear();
             self.apply();
-            self.setup().restart(self.panel().settings());
             self.sync_ticker();
         }
-        self.panel().hear.follow(heard_microphone());
+        self.panel().hear.follow(source_microphone());
         self.sync_monitor();
     }
 
@@ -936,7 +828,7 @@ impl App {
         if running != mic {
             let stopped = self.ivars().monitor.take().is_some();
             let started = mic.and_then(|mic| Monitor::start(mic).ok());
-            if stopped && started.is_none() && self.ivars().pipe.borrow().is_none() {
+            if stopped && self.ivars().pipe.borrow().is_none() {
                 self.panel().clear();
             }
             self.ivars().monitor.replace(started);
@@ -950,6 +842,7 @@ impl App {
             return None;
         }
         match permission() {
+            Permission::Authorized if self.panel().is_configuring() => source_microphone(),
             Permission::Authorized => devices::system_microphone(),
             Permission::NotDetermined => {
                 if !self.ivars().asking.replace(true) {
@@ -968,6 +861,8 @@ impl App {
         let typed = RcBlock::new(move |event: NonNull<NSEvent>| {
             if app.ivars().recording.get() {
                 app.typed(unsafe { event.as_ref() });
+                ptr::null_mut()
+            } else if app.use_configuration_key(unsafe { event.as_ref() }) {
                 ptr::null_mut()
             } else {
                 event.as_ptr()
@@ -1066,6 +961,64 @@ impl App {
         }
     }
 
+    fn is_second_click(&self) -> bool {
+        NSApplication::sharedApplication(self.mtm())
+            .currentEvent()
+            .is_some_and(|event| {
+                event.r#type() == NSEventType::LeftMouseUp && event.clickCount() > 1
+            })
+    }
+
+    fn keep_changes(&self) {
+        if self.panel().save() {
+            self.apply();
+        }
+        self.sync_ticker();
+    }
+
+    fn use_configuration_key(&self, event: &NSEvent) -> bool {
+        if !self.panel().takes_keys(event) {
+            return false;
+        }
+        let flags = event.modifierFlags();
+        let command = flags.contains(NSEventModifierFlags::Command);
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        let typed = event
+            .characters()
+            .map(|keys| keys.to_string().to_lowercase())
+            .unwrap_or_default();
+        let key = match (typed.as_str(), event.keyCode()) {
+            ("z", _) if command && shift => Key::Redo,
+            ("z", _) if command => Key::Undo,
+            ("[", _) if command => {
+                self.toggle_page();
+                return true;
+            }
+            _ if command || flags.contains(NSEventModifierFlags::Option) => return false,
+            (_, 53) if self.panel().hear.ui().close_help() => return true,
+            (_, 53) => Key::Escape,
+            (_, 49) if !self.panel().needs_space() => Key::Space,
+            (_, 123) if !self.panel().needs_arrows() => Key::Left,
+            (_, 124) if !self.panel().needs_arrows() => Key::Right,
+            _ => return false,
+        };
+        if key == Key::Space && event.isARepeat() {
+            return true;
+        }
+        let used = self.panel().hear.key(key);
+        self.keep_changes();
+        used
+    }
+
+    fn toggle_page(&self) {
+        if self.ivars().recording.get() {
+            self.use_shortcut();
+        }
+        self.panel().toggle_configuration();
+        self.sync_ticker();
+        self.sync_monitor();
+    }
+
     fn apply(&self) {
         if let Some(pipe) = self.ivars().pipe.borrow().as_ref() {
             pipe.shared.settings.store(self.panel().settings());
@@ -1081,7 +1034,7 @@ impl App {
         let on = enhancing();
         let text = NSString::from_str(message);
         self.panel().set_status(&text, live, on, pending);
-        self.panel().hear.follow(heard_microphone());
+        self.panel().hear.follow(source_microphone());
         self.tray().update(&text, live, on, pending);
     }
 

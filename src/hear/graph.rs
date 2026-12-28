@@ -1,472 +1,993 @@
-use super::RATE;
+use super::{
+    analysis::{Analysis, Point, Segment},
+    reading::{Cause, Reader, minus, signed},
+};
 use crate::{
-    dsp::{LOOK, Processor, Settings, db, follow_power},
-    panel::{accent, rect, secondary},
-    tune::{self, WINDOW_SECONDS},
+    App,
+    canvas::{Text, fill, ink, numbers, rounded, white},
+    help::{Help, Topic},
+    panel::rect,
+    profile::{Level, Profile},
 };
 use objc2::{
-    DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, sel,
+    AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained,
+    runtime::AnyObject, sel,
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
-    MainThreadMarker, NSDictionary, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString,
-    ns_string,
+    NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString, ns_string,
 };
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::{Cell, OnceCell, RefCell};
 
-const MS: usize = RATE as usize / 1000;
-const LEFT: f64 = 38.;
-const RIGHT: f64 = 12.;
-pub const DETAIL: usize = 250;
+pub const PLOT_X: f64 = 16.;
+pub const PLOT_WIDTH: f64 = 462.;
+const VALUES: f64 = 24.;
+const FOOT: f64 = 14.;
+const LOWEST: f64 = -72.;
+const HIGHEST: f64 = 4.;
+const COLUMN: f64 = 3.;
+const CHIP_X: f64 = 488.;
+const CHIP_WIDTH: f64 = 120.;
+const CHIP_HEIGHT: f64 = 26.;
+const CHIP_SPACING: f64 = 29.;
+const NOTE_HEIGHT: f64 = 20.;
+const NOTE_ROOM: f64 = 46.;
+const REACH: f64 = 5.;
+const AUDIBLE_CUT: f32 = 1.;
 
-#[derive(Clone, Copy, Default)]
-pub struct Point {
+const MIC: u32 = 0x85858c;
+const LIFT: u32 = 0x7cc6ff;
+const TRIM: u32 = 0xffa62b;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Column {
     input: f32,
-    held: f32,
     output: f32,
-    wanted: f32,
-    applied: f32,
-    reduction: f32,
+    peak: f32,
+    cut: f32,
 }
 
-impl Point {
-    fn explanation(self, s: Settings) -> &'static str {
-        if self.reduction >= 0.1 {
-            "The limiter is turning the output down to keep peaks under the ceiling."
-        } else if !s.smart {
-            "Manual applies the same boost to speech and room noise."
-        } else if self.input <= s.floor as f32 {
-            if self.applied >= 0.1 {
-                "The voice fell below the boost threshold. The remaining gain is fading out."
-            } else {
-                "The input is below the boost threshold, so Smart adds no gain."
-            }
-        } else if self.held > self.input + 1.
-            && self.held > s.goal as f32 - s.boost()
-            && (self.wanted - (s.goal as f32 - self.held).max(0.)).abs() < 0.05
-        {
-            "A louder sound is still holding the boost down. Watch the dashed held level fall."
-        } else if self.wanted > 0. && self.input < s.floor as f32 + 12. {
-            "The input is near the boost threshold. Smart adds only part of the available gain."
-        } else if self.applied > self.wanted + 0.2 {
-            "The applied gain is falling toward the lower boost shown by the dashed line."
-        } else if self.applied + 0.2 < self.wanted {
-            "The applied gain is rising toward the desired boost."
-        } else if self.applied >= s.boost() - 0.05 {
-            "The boost has reached the maximum you set."
-        } else {
-            "Smart leaves room for louder sounds by keeping the boost below your maximum."
-        }
-    }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    columns: Vec<Column>,
+    lifts: Vec<f32>,
+    levels: [f32; 3],
+    pub boost: f32,
 }
 
-#[derive(Default)]
-pub struct Analysis {
-    pub levels: Vec<f32>,
-    pub limiting: Vec<f32>,
-    pub points: Rc<[Point]>,
-}
-
-impl Analysis {
-    pub fn explanation(&self, position: usize, settings: Settings) -> &'static str {
-        self.points[(position / MS).min(self.points.len() - 1)].explanation(settings)
-    }
-
-    pub fn new(clip: &[f32], settings: Settings) -> Self {
-        let mut dsp = Processor::new(RATE, settings);
-        let mut points = vec![Point::default(); clip.len().div_ceil(MS)];
-        let mut output = Vec::with_capacity(clip.len());
-        let mut power = 0.;
-        // Sample both envelopes on the same timeline. The limiter returns
-        // earlier audio, so assign its output and reduction to that earlier time.
-        for (i, &x) in clip.iter().chain([0.; LOOK].iter()).enumerate() {
-            let y = dsp.process(x);
-            if i < clip.len() && i % MS == 0 {
-                let p = &mut points[i / MS];
-                p.input = dsp.rms_db;
-                p.held = dsp.remembered_db();
-                p.wanted = dsp.desired_db();
-                p.applied = dsp.applied_db;
-            }
-            if let Some(j) = i.checked_sub(LOOK) {
-                output.push(y);
-                power = follow_power(power, y);
-                let p = &mut points[j / MS];
-                if j % MS == 0 {
-                    p.output = db(power.sqrt());
-                }
-                if j % MS == MS - 1 || j + 1 == clip.len() {
-                    p.reduction = db(1. - dsp.peaks.reduction).abs();
-                    dsp.peaks.reduction = 0.;
-                }
-            } else {
-                dsp.peaks.reduction = 0.;
-            }
-        }
-        let window = (RATE * WINDOW_SECONDS) as usize;
-        let levels = tune::windows(&output, window);
-        let limiting = points
-            .chunks(window / MS)
-            .map(|w| w.iter().map(|p| p.reduction).fold(0., f32::max))
+impl Picture {
+    pub fn new(reader: &Reader, segments: &[Segment]) -> Self {
+        let points = &reader.analysis.points;
+        let per = points.len() as f64 / PLOT_WIDTH;
+        let columns = (0..(PLOT_WIDTH / COLUMN) as usize)
+            .map(|i| {
+                let from = ((i as f64 * COLUMN * per) as usize).min(points.len() - 1);
+                let to = ((i + 1) as f64 * COLUMN * per).ceil() as usize;
+                Column::new(reader.analysis, from, to.clamp(from + 1, points.len()))
+            })
             .collect();
+        let profile = reader.profile;
         Self {
-            levels,
-            limiting,
-            points: points.into(),
+            columns,
+            lifts: segments.iter().map(|part| reader.lift(part)).collect(),
+            levels: Level::ALL.map(|level| {
+                if level == Level::Ceiling && !profile.limiter {
+                    0.
+                } else {
+                    profile.level(level).into()
+                }
+            }),
+            boost: profile.boost(),
+        }
+    }
+
+    pub fn before_boost(&self) -> Self {
+        Self {
+            columns: self
+                .columns
+                .iter()
+                .map(|column| Column {
+                    output: column.input,
+                    peak: column.input,
+                    cut: 0.,
+                    ..*column
+                })
+                .collect(),
+            lifts: vec![0.; self.lifts.len()],
+            ..self.clone()
+        }
+    }
+
+    pub fn blend(&self, to: &Self, share: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        Self {
+            columns: self
+                .columns
+                .iter()
+                .zip(&to.columns)
+                .map(|(a, b)| Column {
+                    input: mix(a.input, b.input),
+                    output: mix(a.output, b.output),
+                    peak: mix(a.peak, b.peak),
+                    cut: mix(a.cut, b.cut),
+                })
+                .collect(),
+            lifts: self
+                .lifts
+                .iter()
+                .zip(&to.lifts)
+                .map(|(&a, &b)| mix(a, b))
+                .collect(),
+            levels: std::array::from_fn(|i| mix(self.levels[i], to.levels[i])),
+            boost: mix(self.boost, to.boost),
+        }
+    }
+
+    pub fn lift(&self, part: usize) -> f32 {
+        self.lifts[part]
+    }
+
+    fn level(&self, level: Level) -> f64 {
+        self.levels[level as usize].into()
+    }
+}
+
+impl Column {
+    fn new(analysis: &Analysis, from: usize, to: usize) -> Self {
+        let most = |value: fn(&Point) -> f32| analysis.most(from..to, value);
+        Self {
+            input: most(|p| p.input),
+            output: most(|p| p.output),
+            peak: most(|p| p.peak),
+            cut: most(|p| p.cut),
         }
     }
 }
 
-// Keep a selected detail still while scrubbing. During playback the time
-// under the playhead advances at audio speed without jumping back to center.
-fn detail_start(left: usize, cursor: usize, full: usize, follow: bool) -> usize {
-    let end = full.saturating_sub(DETAIL);
-    if cursor < left || cursor > left + DETAIL || left > end {
-        return cursor.saturating_sub(DETAIL / 2).min(end);
+#[derive(Clone)]
+pub struct Scene {
+    pub picture: Picture,
+    pub segments: Vec<Segment>,
+    pub length: usize,
+    pub profile: Profile,
+    pub original: bool,
+    pub looped: Option<usize>,
+    pub shown: Option<usize>,
+    pub playhead: Option<f64>,
+    pub cause: Option<Cause>,
+}
+
+impl Scene {
+    pub fn x(&self, ms: f64) -> f64 {
+        PLOT_X + ms * PLOT_WIDTH / self.length.max(1) as f64
     }
-    if follow {
-        left.max(cursor.saturating_sub(DETAIL * 3 / 5)).min(end)
-    } else {
-        left
+
+    pub fn middle(&self, part: usize) -> f64 {
+        let shown = &self.segments[part].shown;
+        self.x((shown.start + shown.end) as f64 / 2.)
     }
 }
 
-#[derive(Default)]
-pub struct Plot {
-    points: RefCell<Rc<[Point]>>,
-    cursor: Cell<usize>,
-    left: Cell<usize>,
-    zoom: Cell<bool>,
-    focused: Cell<bool>,
-    released: Cell<bool>,
-    selected: Cell<usize>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grip {
+    Fresh,
+    Same,
+    Timed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scrub {
+    Began,
+    Moved,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Pull(Level, f64, Grip),
+    UseLimiter,
+    Seek(usize, Scrub),
+}
+
+#[derive(Clone, Copy)]
+struct Scale {
+    top: f64,
+    height: f64,
+}
+
+impl Scale {
+    fn y(self, level: f64) -> f64 {
+        let share = (level.clamp(LOWEST, HIGHEST) - LOWEST) / (HIGHEST - LOWEST);
+        self.top + self.height * (1. - share)
+    }
+
+    fn level(self, y: f64) -> f64 {
+        LOWEST + (HIGHEST - LOWEST) * (1. - (y - self.top) / self.height)
+    }
+}
+
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Ceiling => "Ceiling",
+        Level::Target => "Target",
+        Level::Threshold => "Threshold",
+    }
+}
+
+fn level_topic(level: Level) -> Topic {
+    match level {
+        Level::Ceiling => Topic::Limiter,
+        Level::Target => Topic::Target,
+        Level::Threshold => Topic::Threshold,
+    }
+}
+
+fn level_note(level: Level, live: bool) -> &'static str {
+    match (level, live) {
+        (Level::Ceiling, true) => "Peaks stop here",
+        (Level::Ceiling, false) => "Peaks cut at 0",
+        (Level::Target, true) => "Smart aims here",
+        (Level::Threshold, true) => "No boost below",
+        (_, false) => "Only in Smart",
+    }
+}
+
+fn level_tip(level: Level, live: bool) -> &'static str {
+    match (level, live) {
+        (Level::Ceiling, true) => "Drag to set the highest level peaks can reach.",
+        (Level::Ceiling, false) => "Turn on Peak limiter.",
+        (Level::Target, true) => "Drag to set how loud Smart makes your voice.",
+        (Level::Threshold, true) => "Drag to set the level where the boost starts.",
+        (_, false) => "Only Smart uses this.",
+    }
+}
+
+fn stacked(ideal: [f64; 3], lowest: f64) -> [f64; 3] {
+    let mut order = [0, 1, 2];
+    order.sort_by(|&a, &b| ideal[a].total_cmp(&ideal[b]));
+    let mut at = ideal;
+    let mut limit = f64::MIN;
+    for i in order {
+        at[i] = ideal[i].max(limit).min(lowest);
+        limit = at[i] + CHIP_SPACING;
+    }
+    at
+}
+
+fn note_place(at: [f64; 3], i: usize, height: f64) -> Option<f64> {
+    let low = at[i] + CHIP_HEIGHT / 2. + NOTE_HEIGHT + 3. > height;
+    let others = at.iter().enumerate().filter(|&(j, _)| j != i);
+    let room = others
+        .map(|(_, &other)| if low { at[i] - other } else { other - at[i] })
+        .filter(|&distance| distance > 0.)
+        .fold(f64::MAX, f64::min);
+    (room >= NOTE_ROOM).then_some(if low { at[i] - 34. } else { at[i] + 14. })
+}
+
+pub struct ChipState {
+    level: Level,
+    setting: Cell<i8>,
+    shown: Cell<i8>,
+    live: Cell<bool>,
+    lit: Cell<bool>,
 }
 
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MicLiftGainGraph"]
+    #[name = "MicLiftChip"]
+    #[ivars = ChipState]
+    pub struct Chip;
+
+    unsafe impl NSObjectProtocol for Chip {}
+
+    impl Chip {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            self.draw();
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            self.ivars().live.get() || self.ivars().level == Level::Ceiling
+        }
+
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            self.point_out(true);
+            true
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            self.point_out(false);
+            true
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if self.ivars().live.get() {
+                self.addCursorRect_cursor(self.bounds(), &resize_cursor());
+            }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            if !self.ivars().live.get() {
+                self.press();
+                return;
+            }
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+            }
+            if let Some(graph) = self.graph() {
+                graph.grab(self.ivars().level, event);
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if let Some(graph) = self.graph() {
+                graph.drag(event);
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _: &NSEvent) {
+            if let Some(graph) = self.graph() {
+                graph.release();
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let shifted = event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Shift);
+            let step = if shifted { 5. } else { 1. };
+            let range = self.ivars().level.range();
+            let value = f64::from(self.ivars().setting.get());
+            let next = match event.keyCode() {
+                126 | 124 => value + step,
+                125 | 123 => value - step,
+                116 => value + 5.,
+                121 => value - 5.,
+                115 => f64::from(*range.start()),
+                119 => f64::from(*range.end()),
+                36 | 76 => {
+                    self.press();
+                    return;
+                }
+                _ => {
+                    let _: () = unsafe { msg_send![super(self), keyDown: event] };
+                    return;
+                }
+            };
+            self.pull(next);
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) {
+            rounded(self.bounds(), 7.).fill();
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect {
+            self.bounds()
+        }
+
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn accessibility_perform_increment(&self) -> bool {
+            self.pull(f64::from(self.ivars().setting.get()) + 1.)
+        }
+
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn accessibility_perform_decrement(&self) -> bool {
+            self.pull(f64::from(self.ivars().setting.get()) - 1.)
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            self.press()
+        }
+    }
+);
+
+impl Chip {
+    fn new(graph: &Graph, level: Level) -> Retained<Self> {
+        let state = ChipState {
+            level,
+            setting: Cell::new(0),
+            shown: Cell::new(0),
+            live: Cell::new(true),
+            lit: Cell::new(false),
+        };
+        let this = Self::alloc(graph.mtm()).set_ivars(state);
+        let frame = rect(CHIP_X, 0., CHIP_WIDTH, CHIP_HEIGHT);
+        let chip: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        chip.setAccessibilityElement(true);
+        chip.setAccessibilityRole(Some(unsafe { NSAccessibilitySliderRole }));
+        let name = level_topic(level).title(Default::default());
+        let name = if level == Level::Ceiling {
+            "Limiter ceiling"
+        } else {
+            name
+        };
+        chip.setAccessibilityLabel(Some(&NSString::from_str(name)));
+        let range = level.range();
+        unsafe {
+            chip.setAccessibilityMinValue(Some(&NSNumber::new_i8(*range.start())));
+            chip.setAccessibilityMaxValue(Some(&NSNumber::new_i8(*range.end())));
+        }
+        chip
+    }
+
+    fn graph(&self) -> Option<Retained<Graph>> {
+        unsafe { self.superview() }?.downcast().ok()
+    }
+
+    fn point_out(&self, on: bool) {
+        if let Some(graph) = self.graph() {
+            graph.point_out(on.then_some(self.ivars().level));
+        }
+    }
+
+    fn pull(&self, value: f64) -> bool {
+        let live = self.ivars().live.get();
+        if live && let Some(graph) = self.graph() {
+            graph.ask(Ask::Pull(self.ivars().level, value, Grip::Timed));
+        }
+        live
+    }
+
+    fn press(&self) -> bool {
+        let off = !self.ivars().live.get() && self.ivars().level == Level::Ceiling;
+        if off && let Some(graph) = self.graph() {
+            graph.ask(Ask::UseLimiter);
+        }
+        off
+    }
+
+    fn show(&self, setting: i8, shown: i8, live: bool, lit: bool) {
+        let state = self.ivars();
+        let was_live = state.live.replace(live);
+        let was_setting = state.setting.replace(setting);
+        let looked = (state.shown.replace(shown), was_live, state.lit.replace(lit));
+        if looked != (shown, live, lit) {
+            self.setNeedsDisplay(true);
+        }
+        if was_live != live
+            && let Some(window) = self.window()
+        {
+            window.invalidateCursorRectsForView(self);
+        }
+        if (was_setting, was_live) != (setting, live) || self.toolTip().is_none() {
+            let described = if live {
+                format!("{} dBFS", minus(setting.into()))
+            } else {
+                "Off".into()
+            };
+            unsafe { self.setAccessibilityValue(Some(&NSNumber::new_i8(setting))) };
+            self.setAccessibilityValueDescription(Some(&NSString::from_str(&described)));
+            let tip = level_tip(state.level, live);
+            self.setToolTip(Some(&NSString::from_str(tip)));
+            self.setAccessibilityHelp(Some(&NSString::from_str(tip)));
+        }
+    }
+
+    fn draw(&self) {
+        let ChipState {
+            level,
+            shown,
+            live,
+            lit,
+            ..
+        } = self.ivars();
+        let (live, lit) = (live.get(), lit.get());
+        let ceiling = *level == Level::Ceiling;
+        let (background, color) = match (live, lit, ceiling) {
+            (false, _, _) => (0x36363a, 0xa0a0a6),
+            (true, true, true) => (0x73511d, 0xffe2b8),
+            (true, true, false) => (0x606068, 0xf0f0f2),
+            (true, false, true) => (0x46464b, 0xffcf8f),
+            (true, false, false) => (0x46464b, 0xf0f0f2),
+        };
+        ink(background).set();
+        rounded(self.bounds(), 7.).fill();
+        let color = ink(color);
+        let middle = CHIP_HEIGHT / 2.;
+        let mut x = 8.;
+        if live {
+            let grip = color.colorWithAlphaComponent(0.6);
+            for row in [-4., 0., 4.] {
+                fill(rect(x, middle + row - 0.5, 7., 1.), &grip);
+            }
+            x += 13.;
+        }
+        let name = NSFont::systemFontOfSize(12.);
+        Text::new(level_name(*level), &name, &color).draw(x, middle, CHIP_WIDTH - x);
+        let value = match (live, ceiling) {
+            (true, _) => minus(shown.get().into()),
+            (false, true) => "Off".into(),
+            (false, false) => return,
+        };
+        let medium = numbers(12., unsafe { NSFontWeightMedium });
+        Text::new(&value, &medium, &color).draw_ending(CHIP_WIDTH - 8., middle);
+    }
+}
+
+struct LineNote {
+    text: Retained<NSTextField>,
+    info: Retained<NSButton>,
+}
+
+impl LineNote {
+    fn show(&self, top: Option<f64>, level: Level, live: bool) {
+        self.text.setHidden(top.is_none());
+        self.info.setHidden(top.is_none() || !live);
+        self.text
+            .setStringValue(&NSString::from_str(level_note(level, live)));
+        if let Some(top) = top {
+            let height = self.text.frame().size.height;
+            let middle = top + NOTE_HEIGHT / 2.;
+            self.text
+                .setFrameOrigin(NSPoint::new(CHIP_X + 6., (middle - height / 2.).round()));
+            self.info
+                .setFrameOrigin(NSPoint::new(CHIP_X + CHIP_WIDTH - 21., middle - 11.));
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Plot {
+    scene: RefCell<Option<Scene>>,
+    chips: OnceCell<[Retained<Chip>; 3]>,
+    notes: OnceCell<[LineNote; 3]>,
+    pointed: Cell<Option<Level>>,
+    held: Cell<Option<Level>>,
+    offset: Cell<f64>,
+    moved: Cell<bool>,
+    scrubbing: Cell<bool>,
+    ask: Cell<Option<Ask>>,
+}
+
+define_class!(
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MicLiftLevels"]
     #[ivars = Plot]
     pub struct Graph;
 
     unsafe impl NSObjectProtocol for Graph {}
 
     impl Graph {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _: NSRect) { self.draw(); }
+        fn draw_rect(&self, _: NSRect) {
+            self.draw();
+        }
 
         #[unsafe(method(mouseDownCanMoveWindow))]
-        fn mouse_down_can_move_window(&self) -> bool { false }
-
-        #[unsafe(method(acceptsFirstResponder))]
-        fn accepts_first_responder(&self) -> bool { true }
-
-        #[unsafe(method(resetCursorRects))]
-        fn reset_cursor_rects(&self) {
-            self.addCursorRect_cursor(self.bounds(), &NSCursor::crosshairCursor());
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
         }
 
-        #[unsafe(method(becomeFirstResponder))]
-        fn become_first_responder(&self) -> bool {
-            self.ivars().focused.set(true);
-            self.setNeedsDisplay(true);
-            true
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            let point = self.place(event);
+            let near = self.line_near(point);
+            self.point_out(near.or(self.focused()));
+            if near.is_some() {
+                resize_cursor().set();
+            } else if self.is_plot(point) {
+                NSCursor::crosshairCursor().set();
+            } else if point.x < CHIP_X {
+                NSCursor::arrowCursor().set();
+            }
         }
 
-        #[unsafe(method(resignFirstResponder))]
-        fn resign_first_responder(&self) -> bool {
-            self.ivars().focused.set(false);
-            self.setNeedsDisplay(true);
-            true
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            self.point_out(self.focused());
+            NSCursor::arrowCursor().set();
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(Some(self));
+            let point = self.place(event);
+            if !self.is_plot(point) {
+                return;
             }
-            self.scrub(event, false);
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(None);
+            }
+            if let Some(level) = self.line_near(point) {
+                self.grab(level, event);
+            } else {
+                self.ivars().scrubbing.set(true);
+                self.seek(point, Scrub::Began);
+            }
         }
 
         #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, event: &NSEvent) { self.scrub(event, false); }
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if self.ivars().scrubbing.get() {
+                self.seek(self.place(event), Scrub::Moved);
+            } else {
+                self.drag(event);
+            }
+        }
 
         #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) { self.scrub(event, true); }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            let ms = self.ivars().cursor.get();
-            match event.keyCode() {
-                123 => self.seek(ms.saturating_sub(1), true),
-                124 => self.seek(ms + 1, true),
-                49 => unsafe { NSApplication::sharedApplication(self.mtm())
-                    .sendAction_to_from(sel!(hearPlay:), None, Some(self)); },
-                _ => unsafe { let _: () = msg_send![super(self), keyDown: event]; },
+        fn mouse_up(&self, event: &NSEvent) {
+            if self.ivars().scrubbing.take() {
+                self.seek(self.place(event), Scrub::Ended);
             }
+            self.release();
         }
     }
 );
 
 impl Graph {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+    pub fn new(app: &App, help: &mut Help, frame: NSRect) -> Retained<Self> {
+        let mtm = app.mtm();
         let this = Self::alloc(mtm).set_ivars(Plot::default());
         let graph: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
-        graph.setAccessibilityElement(true);
-        graph.setAccessibilityRole(Some(unsafe { NSAccessibilityGroupRole }));
-        graph.setAccessibilityLabel(Some(ns_string!("Voice level and gain at the playhead")));
-        let help = ns_string!(
-            "Click or drag to seek. Use the left and right arrows to step 1 ms and Space to play or pause."
-        );
-        graph.setAccessibilityHelp(Some(help));
-        graph.setToolTip(Some(help));
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::ActiveInKeyWindow
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&graph as &AnyObject),
+                None,
+            )
+        };
+        graph.addTrackingArea(&area);
+        let chips = Level::ALL.map(|level| {
+            let chip = Chip::new(&graph, level);
+            graph.addSubview(&chip);
+            chip
+        });
+        let notes = Level::ALL.map(|level| {
+            let text = NSTextField::labelWithString(ns_string!("Peaks stop here "), mtm);
+            text.setFont(Some(&NSFont::systemFontOfSize(12.)));
+            text.setTextColor(Some(&ink(0xa0a0a6)));
+            text.sizeToFit();
+            graph.addSubview(&text);
+            let info = help.button(app, level_topic(level));
+            info.setFrame(rect(0., 0., 22., 22.));
+            graph.addSubview(&info);
+            LineNote { text, info }
+        });
+        let _ = graph.ivars().chips.set(chips);
+        let _ = graph.ivars().notes.set(notes);
         graph
     }
 
-    pub fn selection(&self) -> (usize, bool) {
-        (
-            self.ivars().selected.get() * MS,
-            self.ivars().released.get(),
-        )
+    pub fn asked(&self) -> Option<Ask> {
+        self.ivars().ask.take()
     }
 
-    fn seek(&self, ms: usize, released: bool) {
-        let n = self.ivars().points.borrow().len();
-        if n == 0 {
-            return;
+    pub fn has_focused_chip(&self) -> bool {
+        self.focused().is_some()
+    }
+
+    pub fn show(&self, scene: Scene) {
+        let plot = self.ivars();
+        let scale = self.scale();
+        let height = self.bounds().size.height;
+        let ideal = Level::ALL.map(|level| scale.y(scene.picture.level(level)));
+        let at = stacked(ideal, height - 18.);
+        for (i, level) in Level::ALL.into_iter().enumerate() {
+            let live = scene.profile.uses(level);
+            let lit = live && (self.is_hot(level) || scene.cause == Some(Cause::Line(level)));
+            let setting = scene.profile.level(level);
+            let shown = if live {
+                scene.picture.level(level).round() as i8
+            } else {
+                setting
+            };
+            let chip = &plot.chips.get().unwrap()[i];
+            chip.show(setting, shown, live, lit);
+            chip.setFrameOrigin(NSPoint::new(CHIP_X, at[i] - CHIP_HEIGHT / 2.));
+            let note = &plot.notes.get().unwrap()[i];
+            note.show(note_place(at, i, height), level, live);
         }
-        self.ivars().selected.set(ms.min(n - 1));
-        self.ivars().released.set(released);
+        plot.scene.replace(Some(scene));
+        self.setNeedsDisplay(true);
+    }
+
+    fn scale(&self) -> Scale {
+        Scale {
+            top: VALUES + 4.,
+            height: self.floor() - VALUES - 4.,
+        }
+    }
+
+    fn floor(&self) -> f64 {
+        self.bounds().size.height - FOOT
+    }
+
+    fn place(&self, event: &NSEvent) -> NSPoint {
+        self.convertPoint_fromView(event.locationInWindow(), None)
+    }
+
+    fn is_plot(&self, point: NSPoint) -> bool {
+        (PLOT_X - 4.0..=PLOT_X + PLOT_WIDTH + 4.).contains(&point.x)
+    }
+
+    fn line_near(&self, point: NSPoint) -> Option<Level> {
+        let scene = self.ivars().scene.borrow();
+        let scene = scene.as_ref()?;
+        let distance = |level: Level| (self.scale().y(scene.picture.level(level)) - point.y).abs();
+        Level::ALL
+            .into_iter()
+            .filter(|&level| {
+                self.is_plot(point) && scene.profile.uses(level) && distance(level) < REACH
+            })
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+    }
+
+    fn focused(&self) -> Option<Level> {
+        let first = self.window()?.firstResponder()?;
+        let chip = first.downcast::<Chip>().ok()?;
+        Some(chip.ivars().level)
+    }
+
+    fn is_hot(&self, level: Level) -> bool {
+        let plot = self.ivars();
+        plot.held.get().or(plot.pointed.get()) == Some(level)
+    }
+
+    fn point_out(&self, level: Option<Level>) {
+        if self.ivars().pointed.replace(level) != level {
+            self.refresh();
+        }
+    }
+
+    fn refresh(&self) {
+        let scene = self.ivars().scene.take();
+        if let Some(scene) = scene {
+            self.show(scene);
+        }
+    }
+
+    fn grab(&self, level: Level, event: &NSEvent) {
+        let plot = self.ivars();
+        let line = plot.scene.borrow().as_ref().map_or(0., |scene| {
+            self.scale().y(scene.profile.level(level).into())
+        });
+        plot.offset.set(line - self.place(event).y);
+        plot.held.set(Some(level));
+        plot.moved.set(false);
+        self.refresh();
+    }
+
+    fn drag(&self, event: &NSEvent) {
+        let plot = self.ivars();
+        let Some(level) = plot.held.get() else {
+            return;
+        };
+        let y = self.place(event).y + plot.offset.get();
+        let grip = if plot.moved.replace(true) {
+            Grip::Same
+        } else {
+            Grip::Fresh
+        };
+        self.ask(Ask::Pull(level, self.scale().level(y), grip));
+    }
+
+    fn release(&self) {
+        if self.ivars().held.take().is_some() {
+            self.refresh();
+        }
+    }
+
+    fn seek(&self, point: NSPoint, phase: Scrub) {
+        let length = self.ivars().scene.borrow().as_ref().map_or(0, |s| s.length);
+        let share = ((point.x - PLOT_X) / PLOT_WIDTH).clamp(0., 1.);
+        let ms = (share * length.saturating_sub(1) as f64) as usize;
+        self.ask(Ask::Seek(ms, phase));
+    }
+
+    fn ask(&self, ask: Ask) {
+        self.ivars().ask.set(Some(ask));
         unsafe {
             NSApplication::sharedApplication(self.mtm()).sendAction_to_from(
-                sel!(hearSeek:),
+                sel!(hearGraph:),
                 None,
                 Some(self),
-            );
-        }
-    }
-
-    fn scrub(&self, event: &NSEvent, released: bool) {
-        let x = self.convertPoint_fromView(event.locationInWindow(), None).x;
-        let fraction = ((x - LEFT) / (self.bounds().size.width - LEFT - RIGHT)).clamp(0., 1.);
-        let offset = (fraction * self.span() as f64).round() as usize;
-        self.seek(self.ivars().left.get() + offset, released);
-    }
-
-    fn span(&self) -> usize {
-        let p = self.ivars();
-        let full = p.points.borrow().len().saturating_sub(1);
-        if p.zoom.get() { full.min(DETAIL) } else { full }
-    }
-
-    pub fn clear(&self) {
-        let p = self.ivars();
-        if !p.points.borrow().is_empty() {
-            p.points.take();
-            p.zoom.set(false);
-            p.left.set(0);
-            self.setAccessibilityValueDescription(None);
-        }
-    }
-
-    pub fn show(&self, points: &Rc<[Point]>, position: usize, zoom: bool, playing: bool) {
-        let p = self.ivars();
-        let changed = !Rc::ptr_eq(&p.points.borrow(), points);
-        if changed {
-            p.points.replace(points.clone());
-        }
-        let full = points.len().saturating_sub(1);
-        let cursor = (position / MS).min(full);
-        let resized = p.zoom.replace(zoom) != zoom;
-        let left = if !zoom {
-            0
-        } else if resized {
-            cursor
-                .saturating_sub(DETAIL / 2)
-                .min(full.saturating_sub(DETAIL))
-        } else {
-            let follow =
-                playing && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-            detail_start(p.left.get(), cursor, full, follow)
+            )
         };
-        let moved = p.left.replace(left) != left;
-        if p.cursor.replace(cursor) != cursor || changed || resized || moved {
-            let now = points[cursor];
-            self.setAccessibilityValueDescription(Some(&NSString::from_str(&format!(
-                "{cursor} ms. Input {:.1}, held level {:.1}, output {:.1} dBFS. Applied {:.1}, desired {:.1}, limiter cut {:.1} dB.",
-                now.input, now.held, now.output, now.applied, now.wanted, now.reduction
-            ))));
-            self.setNeedsDisplay(true);
-        }
     }
 
     fn draw(&self) {
-        let p = self.ivars();
-        let points = p.points.borrow();
-        let Some(now) = points.get(p.cursor.get()) else {
+        let scene = self.ivars().scene.borrow();
+        let Some(scene) = scene.as_ref() else {
             return;
         };
-        let size = self.bounds().size;
-        let left = p.left.get();
-        let span = self.span();
-        let data = &points[left..=left + span];
-        let width = size.width - LEFT - RIGHT;
-        let x = |i: usize| LEFT + i as f64 * width / span.max(1) as f64;
-        let half = (size.height - 20.) / 2.;
-        let height = half - 32.;
-        let tick =
-            NSFont::monospacedDigitSystemFontOfSize_weight(11., unsafe { NSFontWeightRegular });
-        let label =
-            &NSFont::monospacedDigitSystemFontOfSize_weight(12., unsafe { NSFontWeightMedium });
-        let heading = NSFont::systemFontOfSize_weight(13., unsafe { NSFontWeightSemibold });
-        let text = |s: &str, x, y, color: &NSColor, font: &NSFont| {
-            let attrs: Retained<NSDictionary<NSString, AnyObject>> = unsafe {
-                NSDictionary::from_slices(
-                    &[NSFontAttributeName, NSForegroundColorAttributeName],
-                    &[font as &AnyObject, color as &AnyObject],
-                )
+        self.draw_parts(scene);
+        self.draw_bars(scene);
+        self.draw_lifts(scene);
+        self.draw_lines(scene);
+        if let Some(ms) = scene.playhead {
+            let bottom = if scene.shown.is_some() {
+                self.floor()
+            } else {
+                self.bounds().size.height
             };
-            unsafe {
-                NSString::from_str(s).drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&attrs))
+            fill(
+                rect(scene.x(ms) - 0.75, VALUES, 1.5, bottom - VALUES),
+                &NSColor::whiteColor(),
+            );
+        }
+    }
+
+    fn draw_parts(&self, scene: &Scene) {
+        let height = self.bounds().size.height;
+        if let Some(part) = scene.shown.and_then(|i| scene.segments.get(i)) {
+            let color = if scene.looped.is_some() {
+                ink(LIFT).colorWithAlphaComponent(0.09)
+            } else {
+                white(0.045)
             };
-        };
-        let grid = NSColor::colorWithWhite_alpha(1., 0.12);
-        let muted = &secondary();
-        let row = |base: f64, low: f32, high: f32, unit: &str| {
-            let y =
-                move |db: f32| base + height * f64::from(((db - low) / (high - low)).clamp(0., 1.));
-            let top = base + height + 7.;
-            text(unit, 0., top, &NSColor::labelColor(), &heading);
-            for v in [low, (low + high) / 2., high] {
-                grid.set();
-                NSBezierPath::strokeLineFromPoint_toPoint(
-                    NSPoint::new(LEFT, y(v)),
-                    NSPoint::new(LEFT + width, y(v)),
+            let (from, to) = (
+                scene.x(part.shown.start as f64),
+                scene.x(part.shown.end as f64),
+            );
+            fill(rect(from, 0., to - from, height), &color);
+        }
+        for part in scene.segments.iter().skip(1) {
+            let x = scene.x(part.shown.start as f64).round();
+            fill(rect(x, 0., 1., height), &white(0.09));
+        }
+    }
+
+    fn draw_bars(&self, scene: &Scene) {
+        let scale = self.scale();
+        let floor = self.floor();
+        let limit = scene.picture.levels[Level::Ceiling as usize];
+        let limit_y = scale.y(limit.into());
+        let ceiling_hot = scene.profile.limiter && self.is_hot(Level::Ceiling);
+        let threshold_hot = scene.profile.smart && self.is_hot(Level::Threshold);
+        let threshold = scene.picture.levels[Level::Threshold as usize];
+        let dim = if scene.original { 0.2 } else { 1. };
+        let looped = scene.looped.and_then(|i| scene.segments.get(i));
+        for (i, column) in scene.picture.columns.iter().enumerate() {
+            let x = PLOT_X + i as f64 * COLUMN;
+            let away = looped.map_or(1., |part| {
+                let middle = (i as f64 + 0.5) * COLUMN;
+                let (from, to) = (
+                    scene.x(part.shown.start as f64) - PLOT_X,
+                    scene.x(part.shown.end as f64) - PLOT_X,
                 );
-                text(&format!("{v:.0}"), 4., y(v) - 7., muted, &tick);
-            }
-            for i in 0..=4 {
-                let at = span * i / 4;
-                grid.set();
-                NSBezierPath::strokeLineFromPoint_toPoint(
-                    NSPoint::new(x(at), base),
-                    NSPoint::new(x(at), base + height),
-                );
-            }
-            move |column: usize,
-                  name: &str,
-                  value: fn(&Point) -> f32,
-                  color: Retained<NSColor>,
-                  dashed: bool| {
-                let start = 136. + column as f64 * 164.;
-                text(name, start + 24., top, muted, label);
-                text(
-                    &format!("{:.1}", value(now)),
-                    start + 104.,
+                if (from..=to).contains(&middle) {
+                    1.
+                } else {
+                    0.32
+                }
+            });
+            let bar = |top: f64, bottom: f64, color: &NSColor, alpha: f64| {
+                if bottom > top {
+                    let color = color.colorWithAlphaComponent(alpha);
+                    fill(rect(x, top, COLUMN - 1., bottom - top), &color);
+                }
+            };
+            let y = |level: f32| scale.y(level.into());
+            let below = threshold_hot && column.input < threshold;
+            bar(
+                y(column.input),
+                floor,
+                &ink(MIC),
+                away * if below { 0.45 } else { 1. },
+            );
+            bar(y(column.output), y(column.input), &ink(LIFT), away * dim);
+            let hit = column.cut >= AUDIBLE_CUT && column.peak > limit - 6.;
+            if hit || ceiling_hot {
+                let loud = f64::from(((column.peak + 40.) / 24.).clamp(0., 1.));
+                let top = y(column.input.max(column.output));
+                bar(
+                    y(column.peak),
                     top,
-                    &color,
-                    label,
+                    &ink(0xcfe9ff),
+                    away * dim * 0.26 * loud,
                 );
-                let path = NSBezierPath::bezierPath();
-                path.setLineWidth(if dashed { 1.4 } else { 1.8 });
-                if dashed {
-                    let dash = [4., 3.];
-                    unsafe { path.setLineDash_count_phase(dash.as_ptr(), 2, 0.) };
-                }
-                path.moveToPoint(NSPoint::new(start, top + 8.));
-                path.lineToPoint(NSPoint::new(start + 17., top + 8.));
-                // Keep narrow peaks visible even in the full 15-second view.
-                let stride = data.len().div_ceil(width as usize);
-                path.moveToPoint(NSPoint::new(LEFT, y(value(&data[0]))));
-                for (i, chunk) in data.chunks(stride).enumerate() {
-                    let mut lo = 0;
-                    let mut hi = 0;
-                    for j in 1..chunk.len() {
-                        if value(&chunk[j]) < value(&chunk[lo]) {
-                            lo = j;
-                        }
-                        if value(&chunk[j]) > value(&chunk[hi]) {
-                            hi = j;
-                        }
-                    }
-                    let line = |j: usize| {
-                        path.lineToPoint(NSPoint::new(x(i * stride + j), y(value(&chunk[j]))))
-                    };
-                    line(lo.min(hi));
-                    if lo != hi {
-                        line(lo.max(hi));
-                    }
-                }
-                path.lineToPoint(NSPoint::new(x(span), y(value(&data[span]))));
-                color.set();
-                path.stroke();
-                let dot = rect(x(p.cursor.get() - left) - 3., y(value(now)) - 3., 6., 6.);
-                NSBezierPath::bezierPathWithOvalInRect(dot).fill();
             }
-        };
-        let voice = row(20. + half, -90., 0., "Voice level (dBFS)");
-        voice(0, "Input", |p| p.input, secondary(), false);
-        voice(
-            1,
-            "Held level",
-            |p| p.held,
-            NSColor::colorWithSRGBRed_green_blue_alpha(0.82, 0.65, 1., 1.),
-            true,
-        );
-        voice(2, "Output", |p| p.output, NSColor::systemMintColor(), false);
-        let max = points
-            .iter()
-            .map(|p| p.applied.max(p.wanted).max(p.reduction))
-            .fold(12., f32::max);
-        let gain = row(20., 0., (max / 6.).ceil() * 6., "Gain (dB)");
-        gain(0, "Applied", |p| p.applied, accent(), false);
-        gain(
-            1,
-            "Desired",
-            |p| p.wanted,
-            NSColor::systemYellowColor(),
-            true,
-        );
-        gain(
-            2,
-            "Limiter cut",
-            |p| p.reduction,
-            NSColor::systemOrangeColor(),
-            false,
-        );
-        for i in 0..=4 {
-            let at = span * i / 4;
-            let seconds = (left + at) as f64 / 1000.;
-            text(
-                &format!("{seconds:.3} s"),
-                (x(at) - 21.).min(size.width - 49.),
-                0.,
-                muted,
-                &tick,
+            if hit {
+                let wanted = f64::from(column.peak + column.cut);
+                if wanted > HIGHEST {
+                    fade_out(
+                        rect(x, VALUES, COLUMN - 1., limit_y - VALUES),
+                        &ink(TRIM).colorWithAlphaComponent(away * dim),
+                    );
+                } else {
+                    let top = scale.y(wanted).min(limit_y - 3.).max(VALUES);
+                    bar(top, limit_y, &ink(TRIM), away * dim);
+                }
+            }
+        }
+    }
+
+    fn draw_lifts(&self, scene: &Scene) {
+        if scene.original {
+            return;
+        }
+        let font = numbers(12., unsafe { NSFontWeightMedium });
+        for (i, lift) in scene.picture.lifts.iter().enumerate() {
+            let lift = lift.round() as i32;
+            if lift != 0 {
+                let color = ink(if lift > 0 { LIFT } else { TRIM });
+                Text::new(&signed(lift), &font, &color).draw_centered(scene.middle(i), 13.);
+            }
+        }
+    }
+
+    fn draw_lines(&self, scene: &Scene) {
+        let scale = self.scale();
+        let chips = self.ivars().chips.get().unwrap();
+        for (i, level) in Level::ALL.into_iter().enumerate() {
+            let live = scene.profile.uses(level);
+            if !live && level != Level::Ceiling {
+                continue;
+            }
+            let y = scale.y(scene.picture.level(level)).round();
+            let hot = live && self.is_hot(level);
+            let blamed = live && scene.cause == Some(Cause::Line(level));
+            let (line, link) = match (hot || blamed, live) {
+                (true, _) => (0.95, 0.7),
+                (false, true) => (0.42, 0.35),
+                (false, false) => (0.2, 0.2),
+            };
+            let color = if level == Level::Ceiling && live {
+                ink(TRIM)
+            } else {
+                white(1.)
+            };
+            let thickness = if hot { 2. } else { 1. };
+            let shade = ink(0x202023).colorWithAlphaComponent(0.5);
+            fill(rect(PLOT_X, y - 1., PLOT_WIDTH, thickness + 2.), &shade);
+            fill(
+                rect(PLOT_X, y, PLOT_WIDTH + 2., thickness),
+                &color.colorWithAlphaComponent(line),
             );
-        }
-        if p.focused.get() {
-            accent().set();
-            let marker = NSBezierPath::bezierPath();
-            let at = x(p.cursor.get() - left);
-            let top = 20. + half + height + 4.;
-            marker.moveToPoint(NSPoint::new(at - 5., top));
-            marker.lineToPoint(NSPoint::new(at + 5., top));
-            marker.lineToPoint(NSPoint::new(at, top - 7.));
-            marker.closePath();
-            marker.fill();
-        }
-        NSColor::colorWithWhite_alpha(1., 0.8).set();
-        let playhead = x(p.cursor.get() - left);
-        for base in [20., 20. + half] {
+            let chip = chips[i].frame();
+            color.colorWithAlphaComponent(link).set();
             NSBezierPath::strokeLineFromPoint_toPoint(
-                NSPoint::new(playhead, base - 3.),
-                NSPoint::new(playhead, base + height + 3.),
+                NSPoint::new(PLOT_X + PLOT_WIDTH + 2., y + 0.5),
+                NSPoint::new(CHIP_X, chip.origin.y + CHIP_HEIGHT / 2. + 0.5),
             );
         }
+    }
+}
+
+#[allow(deprecated)]
+fn resize_cursor() -> Retained<NSCursor> {
+    NSCursor::resizeUpDownCursor()
+}
+
+fn fade_out(frame: NSRect, color: &NSColor) {
+    let clear = color.colorWithAlphaComponent(0.);
+    let gradient =
+        NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &clear, color);
+    if let Some(gradient) = gradient {
+        gradient.drawInRect_angle(frame, 90.);
     }
 }
 
@@ -475,68 +996,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zoom_follows_playback_but_holds_still_for_scrubbing_and_reduced_motion() {
-        assert_eq!(detail_start(0, 192, 1000, false), 0);
-        assert_eq!(detail_start(0, 192, 1000, true), 42);
-        assert_eq!(detail_start(42, 209, 1000, true), 59);
-        assert_eq!(detail_start(42, 43, 1000, false), 42);
-        assert_eq!(detail_start(42, 41, 1000, false), 0);
-        assert_eq!(detail_start(700, 950, 1000, true), 750);
-        assert_eq!(detail_start(0, 999, 1000, false), 750);
-        assert_eq!(detail_start(750, 0, 100, true), 0);
-    }
-
-    #[test]
-    fn memory_holds_a_loud_word_and_gain_follows_the_desired_level() {
-        let mut clip = vec![0.01; MS * 500];
-        clip[100 * MS..200 * MS].fill(0.1);
-        clip[350 * MS..].fill(0.);
-        let analysis = Analysis::new(&clip, Settings::default());
-        let points = &analysis.points;
-        assert_eq!(points.len(), 500);
-        assert!(points[5].applied < points[5].wanted);
-        assert!(points[103].applied > points[103].wanted);
-        let soft = points[300];
-        assert!((soft.input + 40.).abs() < 0.1);
-        assert!((soft.held + 25.4).abs() < 0.1);
-        assert!((soft.wanted - 7.4).abs() < 0.1);
-        assert!(soft.applied < soft.wanted);
-        let hint = |ms| analysis.explanation(ms * MS, Settings::default());
-        assert!(hint(300).contains("louder sound"));
-        assert!(hint(400).contains("fading out"));
-        assert!(hint(90).contains("maximum"));
-        assert_eq!(points[400].wanted, 0.);
-        assert!(points[400].applied > 1.);
-    }
-
-    #[test]
-    fn graph_aligns_limiter_lookahead_and_keeps_the_last_partial_window() {
-        let mut clip = vec![0.; MS * 100 + 1];
-        clip[MS * 100] = 1.;
-        let settings = Settings {
-            smart: false,
-            boost_tenths: 100,
-            peak: -2,
-            ..Settings::default()
+    fn levels_and_heights_convert_both_ways() {
+        let scale = Scale {
+            top: 28.,
+            height: 368.,
         };
-        let analysis = Analysis::new(&clip, settings);
-        assert_eq!(analysis.points.len(), 101);
-        assert!(
-            analysis
-                .explanation(clip.len(), settings)
-                .contains("limiter")
-        );
-        assert!(analysis.explanation(0, settings).contains("Manual"));
-        assert_eq!(analysis.levels.len(), 3);
-        assert_eq!(analysis.limiting.len(), 3);
-        assert!((analysis.levels[2] + 2.).abs() < 0.01);
-        assert_eq!(analysis.points[95].reduction, 0.);
-        assert!((analysis.points[96].reduction - 12.).abs() < 0.01);
-        assert!((analysis.points[100].reduction - 12.).abs() < 0.01);
-        assert!(analysis.points[100].output > -30.);
-        let original = Analysis::new(&clip, Settings::UNTOUCHED);
-        assert_eq!(original.points[100].applied, 0.);
-        assert_eq!(original.points[100].input, original.points[100].output);
-        assert_eq!(original.levels[2], 0.);
+        assert_eq!(scale.y(HIGHEST), 28.);
+        assert_eq!(scale.y(LOWEST), 396.);
+        for level in Level::ALL {
+            for value in level.range() {
+                assert_eq!(level.clamp(scale.level(scale.y(value.into()))), value);
+            }
+        }
+        assert_eq!(scale.y(-90.), scale.y(LOWEST));
+    }
+
+    #[test]
+    fn chips_never_cover_each_other_or_leave_the_graph() {
+        let scale = Scale {
+            top: 28.,
+            height: 368.,
+        };
+        for ceiling in Level::Ceiling.range() {
+            for goal in Level::Target.range() {
+                for floor in Level::Threshold.range() {
+                    if floor > goal - 6 {
+                        continue;
+                    }
+                    let ideal = [ceiling, goal, floor].map(|level| scale.y(level.into()));
+                    let at = stacked(ideal, 392.);
+                    let mut sorted = at;
+                    sorted.sort_by(f64::total_cmp);
+                    assert!(sorted[1] - sorted[0] >= CHIP_HEIGHT);
+                    assert!(sorted[2] - sorted[1] >= CHIP_HEIGHT);
+                    assert!(sorted[0] >= CHIP_HEIGHT / 2. && sorted[2] <= 392.);
+                    for i in 0..3 {
+                        let Some(top) = note_place(at, i, 410.) else {
+                            continue;
+                        };
+                        assert!(top >= 0. && top + NOTE_HEIGHT <= 410.);
+                        for other in at {
+                            let apart = (top + NOTE_HEIGHT / 2. - other).abs();
+                            assert!(apart >= (NOTE_HEIGHT + CHIP_HEIGHT) / 2.);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blending_starts_and_ends_exactly() {
+        let picture = |level: f32| Picture {
+            columns: vec![Column {
+                input: level,
+                output: level + 10.,
+                peak: level + 12.,
+                cut: 1.,
+            }],
+            lifts: vec![10.],
+            levels: [-2., -18., level],
+            boost: 15.,
+        };
+        let (from, to) = (picture(-60.), picture(-40.));
+        assert_eq!(from.blend(&to, 0.), from);
+        assert_eq!(from.blend(&to, 1.), to);
+        assert_eq!(from.blend(&to, 0.5).levels[2], -50.);
+        let before = to.before_boost();
+        assert_eq!(before.columns[0].output, before.columns[0].input);
+        assert_eq!(before.lifts, [0.]);
+        assert_eq!(before.levels, to.levels);
     }
 }

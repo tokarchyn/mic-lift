@@ -2,12 +2,19 @@ import os
 import shutil
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
 REPO = Path(__file__).resolve().parents[4]
-USAGE = "usage: render.py <scratch folder> <voice folder with normal.aiff, short.aiff, soft.aiff, loud.aiff> <output folder>"
+USAGE = "usage: render.py <scratch folder> <output folder>"
+VOICE = "Samantha"
+LINES = {
+    "normal": "Hi everyone, thanks for joining. Can you all hear me okay?",
+    "quiet": "I will share the notes after the call.",
+    "loud": "Great, let's get started!",
+}
 
 MAIN = r'''
 fn main() {
@@ -19,11 +26,10 @@ fn main() {
         let this = App::alloc(mtm).set_ivars(State::default());
         let app: Retained<App> = unsafe { msg_send![super(this), init] };
         let panel = app.ivars().panel.get_or_init(|| Panel::new(&app, None));
-        let setup = app.ivars().setup.get_or_init(|| Setup::new(&app, panel.root()));
         panel.demo_home();
-        panel.hear.demo();
         panel.snapshot("window");
-        setup.demo(panel);
+        panel.toggle_configuration();
+        panel.hear.demo();
         panel.snapshot("tune");
     });
 }
@@ -120,73 +126,47 @@ PANEL = r'''impl Panel {
 #[cfg(test)]
 mod tests {'''
 
-SETUP = r'''impl Setup {
-    pub fn demo(&self, panel: &crate::Panel) {
-        self.open(Settings::default());
-        panel.show_home(false);
-        let voices = std::env::var("RENDER_VOICE").unwrap();
-        let rate = 22050.;
-        let mut seed = 342u32;
-        let mut s = self.state.borrow_mut();
-        for (n, step) in Step::ALL.iter().copied().enumerate() {
-            let voice: Vec<f32> = match n {
-                0 => vec![],
-                _ => std::fs::read(format!("{voices}/{}.aiff", ["", "normal", "short", "soft", "loud"][n])).unwrap()[4096..]
-                    .chunks_exact(2)
-                    .map(|p| i16::from_be_bytes([p[0], p[1]]) as f32 / 32768.)
-                    .collect(),
-            };
-            s.begin(step, rate);
-            for t in 0..400 {
-                let chunk: Vec<f32> = (0..1323)
-                    .map(|i| {
-                        let j = (t * 1323 + i) as isize - 13230;
-                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        let room = (seed as f32 / 4294967296. - 0.5) * 0.00138;
-                        let x = if j < 0 { 0. } else { voice.get(j as usize).copied().unwrap_or(0.) };
-                        x * [0., 0.055, 0.055, 0.015, 0.27][n] + room
-                    })
-                    .collect();
-                s.feed(&chunk);
-                if s.active() != Some(step) {
-                    break;
-                }
-            }
-            assert!(s.recorded(step), "take {n} was not recorded");
-        }
-        drop(s);
-        self.compare();
-        while self.state.borrow().job.is_some() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            self.tick();
-        }
-        assert!(!self.state.borrow().rounds.is_empty(), "{}", self.state.borrow().message);
-        self.like(1);
-        self.like(4);
-    }
-}
-
-#[cfg(test)]
-mod tests {'''
-
-
 HEAR = r'''impl Hear {
     pub fn demo(&self) {
         let voices = std::env::var("RENDER_VOICE").unwrap();
-        let voice: Vec<f32> = std::fs::read(format!("{voices}/normal.aiff")).unwrap()[4096..]
-            .chunks_exact(2)
-            .map(|p| i16::from_be_bytes([p[0], p[1]]) as f32 / 32768. * 0.055)
-            .collect();
-        let mut s = self.state.borrow_mut();
-        s.clip = Arc::new(tune::resample(&voice, 22050., RATE));
-        s.measure();
-        drop(s);
-        self.render();
+        let mut seed = 342u32;
+        let mut room = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as f32 / 4294967296. - 0.5) * 0.002
+        };
+        let mut clip: Vec<f32> = (0..40000).map(|_| room()).collect();
+        for (name, level) in [("normal", 0.022), ("quiet", 0.0035), ("loud", 0.19)] {
+            let voice: Vec<f32> = std::fs::read(format!("{voices}/{name}.raw")).unwrap()
+                .chunks_exact(2)
+                .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
+                .collect();
+            let rms = (voice.iter().map(|x| x * x).sum::<f32>() / voice.len() as f32).sqrt();
+            clip.extend(voice.iter().map(|x| x * level / rms + room()));
+            clip.extend((0..44000).map(|_| room()));
+        }
+        self.load(Profile::default());
+        self.act(|s| {
+            s.live = true;
+            s.take = Some(Take::new(&clip, s.profile));
+            s.clip = Arc::new(clip);
+            s.takes += 1;
+            let outcome = auto::tune(&s.clip, s.profile.settings());
+            s.use_tuning(outcome, None);
+        });
     }
 }
 
 #[cfg(test)]
-mod tests {'''
+mod tests;'''
+
+
+def speak(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, line in LINES.items():
+        spoken = folder / f"{name}.wav"
+        subprocess.run(["say", "-v", VOICE, "-o", str(spoken), "--data-format=LEI16@48000", line], check=True)
+        with wave.open(str(spoken)) as recording:
+            (folder / f"{name}.raw").write_bytes(recording.readframes(recording.getnframes()))
 
 
 def replace_once(path, old, new):
@@ -216,8 +196,7 @@ def patch(app):
     panel = app / "src/panel.rs"
     replace_once(panel, "    pub fn is_watched(&self) -> bool {\n        self.window", "    pub fn is_watched(&self) -> bool {\n        true || self.window")
     replace_once(panel, "#[cfg(test)]\nmod tests {", PANEL)
-    replace_once(app / "src/setup.rs", "#[cfg(test)]\nmod tests {", SETUP)
-    replace_once(app / "src/hear.rs", "#[cfg(test)]\nmod tests {", HEAR)
+    replace_once(app / "src/hear.rs", "#[cfg(test)]\nmod tests;", HEAR)
 
 
 def window(source, out):
@@ -251,17 +230,18 @@ def enhancement_card(image):
         elif not inside and start is not None:
             runs.append((start, y - 1))
             start = None
-    top, bottom = runs[-2]
+    top, bottom = max(runs, key=lambda run: run[1] - run[0])
     row = (top + bottom) // 2
     xs = [x for x in range(rgb.width) if rgb.getpixel((x, row))[0] >= 30]
     return xs[0], top, xs[-1], bottom
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) != 3:
         sys.exit(USAGE)
-    work, voices, out = (Path(arg).resolve() for arg in sys.argv[1:])
-    app, raw = work / "app", work / "raw"
+    work, out = (Path(arg).resolve() for arg in sys.argv[1:])
+    app, raw, voices = work / "app", work / "raw", work / "voices"
+    speak(voices)
     export(app)
     patch(app)
     environment = dict(os.environ, CARGO_TARGET_DIR=str(app / "target"), MACOSX_DEPLOYMENT_TARGET="14.0")

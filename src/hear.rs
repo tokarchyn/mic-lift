@@ -1,20 +1,34 @@
+mod analysis;
+mod auto;
+mod band;
 mod graph;
+mod reading;
 mod review;
+
 use crate::{
     audio::{Preview, Recorder},
-    canvas::{Button, set_icon},
     devices,
     dsp::{Settings, db},
-    tune::{self, WINDOW_SECONDS},
-    waveform::Waveform,
+    profile::{Level, Profile},
 };
-use graph::Analysis;
+use analysis::{Analysis, MS, Segment, Speech, segments};
+use auto::Outcome;
+use band::{Words, ease};
 pub use graph::Graph;
-use objc2_foundation::NSString;
-pub use review::Review;
-use std::{cell::RefCell, ops::Range, sync::Arc};
+use graph::{Ask, Grip, PLOT_WIDTH, Picture, Scene, Scrub};
+use objc2_app_kit::NSWorkspace;
+use reading::{Cause, Note, Reader, Spot};
+pub use review::{Bar, Review};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 
 const RATE: f64 = 48000.;
+const WINDOW_SECONDS: f64 = 0.05;
 const SETTLE_WINDOWS: usize = 5;
 const SPEECH_WINDOWS: usize = 6;
 const QUIET_WINDOWS: usize = 4;
@@ -23,11 +37,17 @@ const VOICE_POSITION: f32 = 0.4;
 const DIGITAL_SILENCE: f32 = -90.;
 const QUIETEST_ROOM: f32 = -70.;
 const END_PAUSE: f64 = 1.2;
-const LEAD_IN: f64 = 0.3;
-const TAIL: f64 = 0.5;
-const SILENT_SECONDS: f64 = 8.;
+const NOTICE_WINDOWS: usize = 8;
+const LEAD_IN: f64 = 0.8;
 const MAX_SECONDS: f64 = 15.;
-const RECENT_WINDOWS: usize = 80;
+const SILENT_SECONDS: f64 = 8.;
+const LOOP_LEAD: usize = 60;
+const STEP: isize = 50;
+const NOTE_TIME: Duration = Duration::from_secs(4);
+const SAME_GESTURE: Duration = Duration::from_millis(500);
+const CHANGE: Duration = Duration::from_millis(280);
+const TUNE: Duration = Duration::from_millis(480);
+const RISE: Duration = Duration::from_millis(620);
 const UNHEARD: &str = "Mic Lift didn’t hear you. Check your microphone and record again.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,18 +58,20 @@ enum Progress {
     Unheard,
 }
 
-struct Phrase {
+struct Recording {
     rate: f64,
     samples: Vec<f32>,
     levels: Vec<f32>,
+    heard: [bool; 3],
 }
 
-impl Phrase {
+impl Recording {
     fn new(rate: f64) -> Self {
         Self {
             rate,
             samples: vec![],
             levels: vec![],
+            heard: [false; 3],
         }
     }
 
@@ -61,9 +83,12 @@ impl Phrase {
         self.samples.extend_from_slice(chunk);
         let size = self.window();
         let complete = self.samples.len() / size * size;
-        let measured = self.levels.len() * size;
+        let known = self.levels.len();
         self.levels
-            .extend(tune::windows(&self.samples[measured..complete], size));
+            .extend(analysis::windows(&self.samples[known * size..complete], size));
+        if self.levels.len() / NOTICE_WINDOWS != known / NOTICE_WINDOWS {
+            self.notice_voices();
+        }
     }
 
     fn voice(&self) -> Option<Range<usize>> {
@@ -110,25 +135,27 @@ impl Phrase {
         }
     }
 
-    fn recent(&self) -> [f32; RECENT_WINDOWS] {
-        let mut recent = [db(0.); RECENT_WINDOWS];
-        for (shown, &level) in recent.iter_mut().rev().zip(self.levels.iter().rev()) {
-            *shown = level;
-        }
-        recent
+    fn trace(&self) -> Vec<f32> {
+        let full = (MAX_SECONDS / WINDOW_SECONDS) as usize;
+        let mut trace = self.levels.clone();
+        trace.resize(full.max(trace.len()), db(0.));
+        trace
+    }
+
+    fn notice_voices(&mut self) {
+        let clip = analysis::resample(&self.samples, self.rate, RATE);
+        self.heard = Speech::find(&Analysis::new(&clip, Settings::UNTOUCHED).points).heard();
     }
 
     fn clip(&self, auto_stop: bool) -> Vec<f32> {
         if !auto_stop {
-            return tune::resample(&self.samples, self.rate, RATE);
+            return analysis::resample(&self.samples, self.rate, RATE);
         }
-        let end = self.samples.len();
-        let frames = |seconds: f64| (seconds * self.rate) as usize;
-        let spoken = self.voice().map_or(0..end, |voice| {
-            let start = (voice.start * self.window()).saturating_sub(frames(LEAD_IN));
-            start..(voice.end * self.window() + frames(TAIL)).min(end)
+        let lead_in = (LEAD_IN * self.rate) as usize;
+        let start = self.voice().map_or(0, |voice| {
+            (voice.start * self.window()).saturating_sub(lead_in)
         });
-        tune::resample(&self.samples[spoken], self.rate, RATE)
+        analysis::resample(&self.samples[start..], self.rate, RATE)
     }
 }
 
@@ -136,8 +163,139 @@ impl Phrase {
 enum Stage {
     #[default]
     Idle,
-    Recording(Recorder, Phrase),
+    Recording(Recorder, Recording),
     Playing(Preview),
+}
+
+struct Take {
+    analysis: Analysis,
+    segments: Vec<Segment>,
+    room: f32,
+    picture: Picture,
+}
+
+impl Take {
+    fn new(clip: &[f32], profile: Profile) -> Self {
+        let settings = Settings {
+            low_cut: true,
+            ..Settings::UNTOUCHED
+        };
+        let speech = Speech::find(&Analysis::new(clip, settings).points);
+        let mut take = Self {
+            analysis: Analysis::default(),
+            segments: segments(&speech, clip.len().div_ceil(MS), PLOT_WIDTH),
+            room: speech.room,
+            picture: Picture::default(),
+        };
+        take.measure(clip, profile);
+        take
+    }
+
+    fn measure(&mut self, clip: &[f32], profile: Profile) {
+        self.analysis = Analysis::new(clip, profile.settings());
+        self.picture = Picture::new(&self.reader(profile), &self.segments);
+    }
+
+    fn reader(&self, profile: Profile) -> Reader<'_> {
+        Reader {
+            analysis: &self.analysis,
+            room: self.room,
+            profile,
+            original: false,
+            live: false,
+        }
+    }
+
+    fn length(&self) -> usize {
+        self.analysis.points.len()
+    }
+
+    fn part_at(&self, ms: usize) -> Option<usize> {
+        let last = self.segments.len().checked_sub(1)?;
+        let found = self.segments.iter().position(|part| ms < part.shown.end);
+        Some(found.unwrap_or(last))
+    }
+
+    fn furthest(&self, profile: Profile) -> Option<usize> {
+        let reader = self.reader(profile);
+        let voices = self.segments.iter().enumerate();
+        voices
+            .filter(|(_, part)| !part.is_room())
+            .map(|(i, part)| (i, reader.loudness(part)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+            .or((!self.segments.is_empty()).then_some(0))
+    }
+}
+
+struct Glide {
+    from: Picture,
+    started: Instant,
+    time: Duration,
+}
+
+impl Glide {
+    fn share(&self, now: Instant) -> f64 {
+        now.duration_since(self.started).as_secs_f64() / self.time.as_secs_f64()
+    }
+}
+
+struct Told {
+    note: Note,
+    part: Option<usize>,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct History {
+    past: Vec<Profile>,
+    ahead: Vec<Profile>,
+    touched: Option<(Cause, Instant)>,
+    held: bool,
+}
+
+impl History {
+    fn remember(&mut self, from: Profile, to: Profile, grip: Grip) {
+        let control = Level::ALL
+            .into_iter()
+            .find(|&level| from.level(level) != to.level(level))
+            .map_or(Cause::Boost, Cause::Line);
+        let same = match grip {
+            Grip::Fresh => false,
+            Grip::Same => self.held,
+            Grip::Timed => self
+                .touched
+                .is_some_and(|(last, at)| last == control && at.elapsed() < SAME_GESTURE),
+        };
+        if !same {
+            self.past.push(from);
+            self.ahead.clear();
+        }
+        self.held = grip != Grip::Timed;
+        self.touched = (grip != Grip::Fresh).then(|| (control, Instant::now()));
+    }
+
+    fn step(&mut self, profile: Profile, forward: bool) -> Option<Profile> {
+        let (from, to) = if forward {
+            (&mut self.ahead, &mut self.past)
+        } else {
+            (&mut self.past, &mut self.ahead)
+        };
+        let next = from.pop()?;
+        to.push(profile);
+        self.touched = None;
+        Some(next)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Space,
+    Left,
+    Right,
+    Escape,
+    Undo,
+    Redo,
 }
 
 #[derive(Default)]
@@ -145,13 +303,23 @@ struct State {
     stage: Stage,
     heard: Option<u32>,
     mic: Option<u32>,
+    live: bool,
     clip: Arc<Vec<f32>>,
-    settings: Settings,
+    take: Option<Take>,
+    takes: usize,
+    profile: Profile,
     original: bool,
-    zoom: bool,
     cue: usize,
     resume: bool,
-    analysis: Analysis,
+    focus: Option<usize>,
+    looped: Option<usize>,
+    again: Option<usize>,
+    told: Option<Told>,
+    history: History,
+    kept: Option<Profile>,
+    before: Option<(Profile, Profile)>,
+    job: Option<JoinHandle<Outcome>>,
+    glide: Option<Glide>,
     message: String,
 }
 
@@ -160,29 +328,44 @@ impl State {
         if self.original {
             Settings::UNTOUCHED
         } else {
-            self.settings
+            self.profile.settings()
         }
     }
 
-    fn reprocess(&mut self, previous: Settings) {
-        let settings = self.processing();
-        if settings == previous {
-            return;
+    fn recording(&self) -> Option<&Recording> {
+        match &self.stage {
+            Stage::Recording(_, recording) => Some(recording),
+            _ => None,
         }
-        if let Stage::Playing(preview) = &self.stage {
-            preview.apply(settings);
+    }
+
+    fn is_recording(&self) -> bool {
+        self.recording().is_some()
+    }
+
+    fn is_playing(&self) -> bool {
+        matches!(self.stage, Stage::Playing(_))
+    }
+
+    fn position(&self) -> usize {
+        match &self.stage {
+            Stage::Playing(preview) => preview.position(),
+            _ => self.cue,
         }
-        if !self.clip.is_empty() {
-            self.measure();
-        }
+    }
+
+    fn moment(&self) -> usize {
+        let last = self.take.as_ref().map_or(1, Take::length) - 1;
+        (self.position() / MS).min(last)
     }
 
     fn forget(&mut self) {
         *self = Self {
             heard: self.heard,
             mic: self.mic,
-            settings: self.settings,
-            original: self.original,
+            live: self.live,
+            profile: self.profile,
+            takes: self.takes,
             ..Self::default()
         };
     }
@@ -199,38 +382,322 @@ impl State {
         }
     }
 
-    fn measure(&mut self) {
-        self.analysis = Analysis::new(&self.clip, self.processing());
+    fn load(&mut self, profile: Profile) {
+        self.adopt(profile, None);
+        self.history = History::default();
+        self.kept = None;
+        self.job = None;
+    }
+
+    fn shown_picture(&self) -> Picture {
+        let Some(take) = &self.take else {
+            return Picture::default();
+        };
+        match &self.glide {
+            Some(glide) => {
+                let share = ease(glide.share(Instant::now()));
+                glide.from.blend(&take.picture, share as f32)
+            }
+            None => take.picture.clone(),
+        }
+    }
+
+    fn glide(&mut self, from: Picture, time: Option<Duration>) {
+        self.glide = time.map(|time| Glide {
+            from,
+            started: Instant::now(),
+            time,
+        });
+    }
+
+    fn settle(&mut self) {
+        let now = Instant::now();
+        if self
+            .glide
+            .as_ref()
+            .is_some_and(|glide| glide.share(now) >= 1.)
+        {
+            self.glide = None;
+        }
+        let told = self.told.as_ref();
+        if self.is_playing() && told.is_some_and(|told| told.at.elapsed() > NOTE_TIME) {
+            self.told = None;
+        }
+    }
+
+    fn adopt(&mut self, profile: Profile, time: Option<Duration>) {
+        let from = self.shown_picture();
+        self.profile = profile;
+        self.told = None;
+        self.message.clear();
+        if self.before.is_some_and(|(_, tuned)| tuned != profile) {
+            self.before = None;
+        }
+        if profile != Profile::default() {
+            self.kept = None;
+        }
+        self.listen(false);
+        if let Some(take) = &mut self.take {
+            take.measure(&self.clip, profile);
+            self.glide(from, time);
+        }
+    }
+
+    fn change(&mut self, profile: Profile, grip: Grip, time: Option<Duration>) {
+        if grip == Grip::Fresh {
+            self.history.held = false;
+        }
+        if profile != self.profile {
+            self.history.remember(self.profile, profile, grip);
+            self.adopt(profile, time);
+        }
+    }
+
+    fn step_history(&mut self, forward: bool, time: Option<Duration>) {
+        if let Some(profile) = self.history.step(self.profile, forward) {
+            self.kept = None;
+            self.adopt(profile, time);
+        }
+    }
+
+    fn listen(&mut self, original: bool) {
+        if original != self.original {
+            self.told = None;
+        }
+        self.original = original;
+        if let Stage::Playing(preview) = &self.stage {
+            preview.apply(self.processing());
+        }
+    }
+
+    fn reset(&mut self, time: Option<Duration>) {
+        if self.profile != Profile::default() {
+            let profile = self.profile;
+            self.change(Profile::default(), Grip::Fresh, time);
+            self.kept = Some(profile);
+        } else if let Some(profile) = self.kept {
+            self.change(profile, Grip::Fresh, time);
+        }
+    }
+
+    fn untune(&mut self, time: Option<Duration>) -> bool {
+        let Some((from, _)) = self.before.take() else {
+            return false;
+        };
+        self.change(from, Grip::Fresh, time);
+        true
+    }
+
+    fn use_tuning(&mut self, outcome: Outcome, time: Option<Duration>) {
+        let from = self.profile;
+        let next = match outcome {
+            Outcome::Tuned(tuning) => from.tuned(tuning.settings),
+            _ => from,
+        };
+        self.change(next, Grip::Fresh, time);
+        if next != from {
+            self.before = Some((from, next));
+        }
+        self.listen(false);
+        self.message.clear();
+        let furthest = self.furthest();
+        self.told = Some(Told {
+            note: reading::tuned(outcome, from, next != from),
+            part: furthest,
+            at: Instant::now(),
+        });
+        if !self.is_playing() {
+            self.focus = furthest;
+        }
+    }
+
+    fn furthest(&self) -> Option<usize> {
+        self.take.as_ref()?.furthest(self.profile)
+    }
+
+    fn lap(&self) -> Option<Range<usize>> {
+        let part = self.take.as_ref()?.segments.get(self.looped?)?;
+        Some(part.shown.start * MS..part.shown.end * MS)
     }
 
     fn play(&mut self, position: usize) {
         self.message.clear();
         self.stage = Stage::Idle;
+        self.cue = position;
+        self.again = self.looped;
         let started = devices::speakers()
             .map_err(String::from)
             .and_then(|output| {
-                let settings = self.processing();
-                Preview::start(output, RATE, self.clip.clone(), position, settings).map_err(
-                    |code| format!("Audio error {code} while playing. Check the sound output."),
-                )
+                let (clip, lap, settings) = (self.clip.clone(), self.lap(), self.processing());
+                Preview::start(output, RATE, clip, position, lap, settings).map_err(|code| {
+                    format!("Audio error {code} while playing. Check the sound output.")
+                })
             });
         match started {
             Ok(preview) => self.stage = Stage::Playing(preview),
-            Err(message) => self.message = message,
+            Err(message) => self.fail(&message),
         }
     }
 
-    fn fail(&mut self, message: &str) {
+    fn play_all(&mut self) {
+        self.looped = None;
+        self.focus = None;
+        self.told = None;
+        self.play(0);
+    }
+
+    fn play_part(&mut self, part: usize) {
+        let Some(segment) = self.take.as_ref().and_then(|take| take.segments.get(part)) else {
+            return;
+        };
+        let start = segment
+            .starts
+            .saturating_sub(LOOP_LEAD)
+            .max(segment.shown.start);
+        self.looped = Some(part);
+        self.focus = None;
+        self.told = None;
+        self.play(start * MS);
+    }
+
+    fn halt(&mut self) {
+        self.cue = self.position().min(self.clip.len().saturating_sub(1));
         self.stage = Stage::Idle;
+        self.resume = false;
+        self.told = None;
+        self.focus = self.looped.take();
+    }
+
+    fn toggle(&mut self) {
+        if self.is_playing() {
+            self.halt();
+        } else if let Some(part) = self.focus {
+            if self.again == Some(part) {
+                self.play_part(part);
+            } else {
+                self.play_all();
+            }
+        } else {
+            let end = self.clip.len().saturating_sub(MS * 20);
+            self.play(if self.cue < end { self.cue } else { 0 });
+        }
+    }
+
+    fn seek(&mut self, ms: usize, scrub: Scrub) {
+        let playing = self.is_playing();
+        match scrub {
+            Scrub::Began => {
+                self.stage = Stage::Idle;
+                self.resume = playing;
+                self.focus = None;
+                self.told = None;
+                self.message.clear();
+                let looped = self
+                    .looped
+                    .and_then(|i| self.take.as_ref()?.segments.get(i));
+                if looped.is_some_and(|part| !part.shown.contains(&ms)) {
+                    self.looped = None;
+                }
+            }
+            Scrub::Moved | Scrub::Ended => {}
+        }
+        let last = self.take.as_ref().map_or(1, Take::length) - 1;
+        self.cue = ms.min(last) * MS;
+        if scrub == Scrub::Ended && std::mem::take(&mut self.resume) {
+            if self.lap().is_some_and(|lap| !lap.contains(&self.cue)) {
+                self.looped = None;
+            }
+            self.play(self.cue);
+        }
+    }
+
+    fn step(&mut self, by: isize) {
+        let Some(take) = &self.take else {
+            return;
+        };
+        let from = match self.focus {
+            Some(part) => take.segments[part].starts,
+            None => self.moment(),
+        };
+        self.looped = None;
+        self.seek(from.saturating_add_signed(by * STEP), Scrub::Began);
+        self.resume = false;
+    }
+
+    fn fail(&mut self, message: &str) {
+        self.halt();
+        self.focus = self.focus.or_else(|| self.furthest());
         self.message = message.into();
+    }
+
+    fn finish(&mut self, clip: Vec<f32>, rise: Option<Duration>) {
+        self.clip = Arc::new(clip);
+        let take = Take::new(&self.clip, self.profile);
+        let flat = take.picture.before_boost();
+        self.take = Some(take);
+        self.takes += 1;
+        self.glide(flat, rise);
+        self.before = None;
+        self.job = None;
+        self.original = false;
+        self.play_all();
+    }
+
+    fn shown_part(&self) -> Option<usize> {
+        if self.is_playing() {
+            self.looped
+                .or_else(|| self.take.as_ref()?.part_at(self.moment()))
+        } else {
+            self.focus
+        }
+    }
+
+    fn view(&self) -> Option<(Scene, Words, f64)> {
+        let take = self.take.as_ref()?;
+        let shown = self.shown_part();
+        let described = match &self.told {
+            Some(told) => told.part,
+            None => shown,
+        };
+        let reader = Reader {
+            original: self.original,
+            live: self.live,
+            ..take.reader(self.profile)
+        };
+        let moment = self.moment();
+        let spot = match described {
+            Some(part) => Spot::Part(&take.segments[part]),
+            None => Spot::Moment(moment),
+        };
+        let reading = reader.read(spot, self.told.as_ref().map(|told| &told.note));
+        let position = self.position() as f64 / MS as f64;
+        let scene = Scene {
+            picture: self.shown_picture(),
+            segments: take.segments.clone(),
+            length: take.length(),
+            profile: self.profile,
+            original: self.original,
+            looped: self.looped.filter(|_| self.is_playing()),
+            shown,
+            playhead: (self.is_playing() || self.focus.is_none()).then_some(position),
+            cause: reading.cause,
+        };
+        let notch = match described {
+            Some(part) => scene.middle(part),
+            None => scene.x(position),
+        };
+        let words = if self.message.is_empty() {
+            Words::Reading(reading)
+        } else {
+            Words::Problem(self.message.clone())
+        };
+        Some((scene, words, notch))
     }
 }
 
-fn show_action(button: &Button, (title, image): (&str, &str)) {
-    if button.title().to_string().trim_start() != title {
-        button.setTitle(&NSString::from_str(title));
-        set_icon(button, image);
-    }
+fn motion(time: Duration) -> Option<Duration> {
+    let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    (!still).then_some(time)
 }
 
 pub struct Hear {
@@ -248,150 +715,195 @@ impl Hear {
         hear
     }
 
-    pub fn busy(&self) -> bool {
-        !matches!(self.state.borrow().stage, Stage::Idle)
+    pub fn ui(&self) -> &Review {
+        &self.ui
     }
 
-    pub fn graph_playing(&self) -> bool {
+    pub fn profile(&self) -> Profile {
+        self.state.borrow().profile
+    }
+
+    pub fn is_busy(&self) -> bool {
         let s = self.state.borrow();
-        matches!(s.stage, Stage::Playing(_))
+        !matches!(s.stage, Stage::Idle) || s.job.is_some()
+    }
+
+    pub fn is_moving(&self) -> bool {
+        let s = self.state.borrow();
+        s.is_playing() || s.glide.is_some() || self.ui.is_moving()
+    }
+
+    fn act(&self, action: impl FnOnce(&mut State)) {
+        action(&mut self.state.borrow_mut());
+        self.render();
+    }
+
+    pub fn load(&self, profile: Profile) {
+        self.act(|s| s.load(profile));
+    }
+
+    pub fn set_live(&self, live: bool) {
+        if self.state.borrow().live != live {
+            self.act(|s| s.live = live);
+        }
     }
 
     pub fn record(&self, source: impl FnOnce() -> Result<(u32, f64), String>) {
-        if matches!(self.state.borrow().stage, Stage::Recording(..)) {
+        if self.state.borrow().is_recording() {
             self.finish();
             return;
         }
-        let mut s = self.state.borrow_mut();
-        s.message.clear();
-        s.resume = false;
-        s.stage = Stage::Idle;
-        let started = source().and_then(|(mic, rate)| {
-            Recorder::start(mic, rate)
-                .map(|recorder| Stage::Recording(recorder, Phrase::new(rate)))
-                .map_err(|code| format!("Audio error {code}. Reconnect the microphone."))
+        self.act(|s| {
+            s.halt();
+            s.message.clear();
+            s.job = None;
+            let started = source().and_then(|(mic, rate)| {
+                Recorder::start(mic, rate)
+                    .map(|recorder| Stage::Recording(recorder, Recording::new(rate)))
+                    .map_err(|code| format!("Audio error {code}. Reconnect the microphone."))
+            });
+            match started {
+                Ok(stage) => s.stage = stage,
+                Err(message) => s.fail(&message),
+            }
         });
-        match started {
-            Ok(stage) => s.stage = stage,
-            Err(message) => s.message = message,
-        }
-        drop(s);
-        self.render();
+    }
+
+    pub fn cancel(&self) {
+        self.act(|s| {
+            s.stage = Stage::Idle;
+            s.focus = s.furthest();
+        });
     }
 
     pub fn play(&self) {
-        let mut s = self.state.borrow_mut();
-        match &s.stage {
-            Stage::Playing(preview) => {
-                let position = preview.position();
-                s.cue = position.min(s.clip.len() - 1);
-                s.stage = Stage::Idle;
+        self.act(|s| {
+            if s.is_playing() {
+                s.halt();
+            } else if s.take.is_some() && !s.is_recording() {
+                s.play_all();
             }
-            Stage::Idle if !s.clip.is_empty() => {
-                let start = s.cue;
-                s.play(start);
+        });
+    }
+
+    pub fn play_part(&self, part: usize) {
+        self.act(|s| {
+            if s.is_playing() && s.looped == Some(part) {
+                s.halt();
+            } else {
+                s.play_part(part);
             }
-            _ => {}
-        }
-        drop(s);
-        self.render();
+        });
     }
 
     pub fn stop(&self) {
-        let mut s = self.state.borrow_mut();
-        if let Stage::Playing(preview) = &s.stage {
-            s.cue = preview.position().min(s.clip.len() - 1);
-        }
-        s.stage = Stage::Idle;
-        s.resume = false;
-        drop(s);
-        self.render();
+        self.act(|s| {
+            if !matches!(s.stage, Stage::Idle) {
+                s.halt();
+            }
+        });
     }
 
     pub fn discard(&self) {
-        let mut s = self.state.borrow_mut();
-        s.original = false;
         self.ui.auto_stop.setState(0);
-        s.forget();
-        drop(s);
-        self.render();
+        self.act(State::forget);
     }
 
     pub fn follow(&self, heard: Option<u32>) {
-        self.state.borrow_mut().follow(heard);
-        let name = heard.and_then(devices::title).map_or_else(
-            || "No microphone available".to_string(),
-            |name| format!("Input · {name}"),
-        );
-        let name = NSString::from_str(&name);
-        self.ui.input.setStringValue(&name);
-        self.ui.input.setToolTip(Some(&name));
-        self.render();
-    }
-
-    pub fn apply(&self, settings: Settings) {
-        let mut s = self.state.borrow_mut();
-        if s.settings == settings {
-            return;
-        }
-        let previous = s.processing();
-        s.settings = settings;
-        s.reprocess(previous);
-        drop(s);
-        self.render();
+        self.ui
+            .show_input(heard.and_then(devices::title).as_deref());
+        self.act(|s| s.follow(heard));
     }
 
     pub fn listen(&self) {
-        let mut s = self.state.borrow_mut();
-        let previous = s.processing();
-        s.original = self.ui.listen.selectedSegment() == 0;
-        s.reprocess(previous);
-        drop(s);
-        self.render();
+        let original = self.ui.listen.selectedSegment() == 0;
+        self.act(|s| s.listen(original));
     }
 
-    pub fn zoom(&self) {
-        let mut s = self.state.borrow_mut();
-        s.zoom = !s.zoom;
-        drop(s);
-        self.render();
-    }
-
-    pub fn seek_overview(&self, wave: &Waveform) {
-        let length = self.state.borrow().clip.len();
-        let position = (wave.clicked() * length as f64) as usize;
-        self.seek(position, wave.released());
-    }
-
-    pub fn seek(&self, position: usize, released: bool) {
-        let mut s = self.state.borrow_mut();
-        if s.clip.is_empty() || matches!(s.stage, Stage::Recording(..)) {
+    pub fn answer(&self, graph: &Graph) {
+        let Some(ask) = graph.asked() else {
             return;
-        }
-        // Keep the cursor responsive while dragging. Only restart audio once.
-        if matches!(s.stage, Stage::Playing(_)) {
-            // Arrow keys send an immediate selection without a preceding
-            // mouse press. Pause there for precise inspection.
-            s.resume = !released;
-            s.stage = Stage::Idle;
-        }
-        s.cue = position.min(s.clip.len() - 1);
-        if released && std::mem::take(&mut s.resume) {
-            let start = s.cue;
-            s.play(start);
-        }
+        };
+        self.act(|s| match ask {
+            Ask::Pull(level, value, grip) => {
+                s.change(s.profile.with_level(level, value), grip, None);
+            }
+            Ask::UseLimiter => {
+                let limited = Profile {
+                    limiter: true,
+                    ..s.profile
+                };
+                s.change(limited, Grip::Fresh, motion(CHANGE));
+            }
+            Ask::Seek(ms, scrub) => s.seek(ms, scrub),
+        });
+    }
+
+    pub fn adjust(&self, sender: &objc2_app_kit::NSControl) {
+        let from = self.profile();
+        let next = self.ui.adjusted(from, sender);
+        let dragged = next.boost_tenths != from.boost_tenths && next.smart == from.smart;
+        self.act(|s| {
+            if dragged {
+                s.change(next, Grip::Timed, None);
+            } else {
+                s.change(next, Grip::Fresh, motion(CHANGE));
+            }
+        });
+    }
+
+    pub fn reset(&self) {
+        self.act(|s| s.reset(motion(TUNE)));
+    }
+
+    pub fn tune(&self) {
+        self.act(|s| {
+            if s.job.is_some() || s.take.is_none() || s.untune(motion(TUNE)) {
+                return;
+            }
+            let (clip, settings) = (s.clip.clone(), s.profile.settings());
+            s.job = Some(thread::spawn(move || auto::tune(&clip, settings)));
+        });
+    }
+
+    pub fn key(&self, key: Key) -> bool {
+        let s = self.state.borrow();
+        let (recording, playing, ready) = (s.is_recording(), s.is_playing(), s.take.is_some());
         drop(s);
-        self.render();
+        match key {
+            Key::Escape if recording => self.cancel(),
+            Key::Escape if playing => self.stop(),
+            _ if recording || !ready => return false,
+            Key::Escape => return false,
+            Key::Space => self.act(State::toggle),
+            Key::Left => self.act(|s| s.step(-1)),
+            Key::Right => self.act(|s| s.step(1)),
+            Key::Undo => self.act(|s| s.step_history(false, motion(CHANGE))),
+            Key::Redo => self.act(|s| s.step_history(true, motion(CHANGE))),
+        }
+        true
     }
 
     pub fn track(&self) {
-        let s = self.state.borrow();
-        if let Stage::Playing(preview) = &s.stage {
-            self.ui.track(&s, preview.position());
+        let settled = {
+            let mut s = self.state.borrow_mut();
+            let moving = s.glide.is_some();
+            s.settle();
+            moving && s.glide.is_none()
+        };
+        if settled {
+            self.render();
+        } else {
+            self.ui.track(&self.state.borrow());
         }
     }
 
     pub fn tick(&self) {
+        let job = self.state.borrow_mut().job.take_if(|job| job.is_finished());
+        if let Some(Ok(outcome)) = job.map(JoinHandle::join) {
+            self.act(|s| s.use_tuning(outcome, motion(TUNE)));
+            self.ui.announce(&self.state.borrow());
+        }
         let mut guard = self.state.borrow_mut();
         let s = &mut *guard;
         let progress = match &mut s.stage {
@@ -399,15 +911,22 @@ impl Hear {
             Stage::Playing(preview) => {
                 let position = preview.position();
                 match devices::speakers() {
-                    _ if preview.finished() => s.stage = Stage::Idle,
-                    Ok(output) if output != preview.output => s.play(position),
+                    _ if preview.finished() => {
+                        s.stage = Stage::Idle;
+                        s.focus = s.furthest();
+                    }
+                    Ok(output) if output != preview.output => {
+                        let start = s.cue;
+                        s.play(position);
+                        s.cue = start;
+                    }
                     Ok(_) if !preview.failed() => return,
                     _ => s.fail("Playback stopped because the sound output changed."),
                 }
                 None
             }
-            Stage::Recording(recorder, phrase) => match recorder.take() {
-                Ok(chunk) => Some(phrase.capture(&chunk, self.ui.auto_stop.state() == 1)),
+            Stage::Recording(recorder, recording) => match recorder.take() {
+                Ok(chunk) => Some(recording.capture(&chunk, self.ui.auto_stop.state() == 1)),
                 Err(message) => {
                     s.fail(message);
                     None
@@ -426,190 +945,32 @@ impl Hear {
     }
 
     fn finish(&self) {
-        let mut s = self.state.borrow_mut();
-        let Stage::Recording(mut recorder, mut phrase) = std::mem::take(&mut s.stage) else {
-            return;
-        };
-        // Stop may arrive between timer ticks. Include the last buffered syllable.
-        let tail = recorder.take();
-        drop(recorder);
         let auto_stop = self.ui.auto_stop.state() == 1;
-        if let Ok(chunk) = &tail {
-            phrase.capture(chunk, auto_stop);
-        }
-        if let Err(message) = tail {
-            s.fail(message);
-        } else if phrase.samples.len() < phrase.window() {
-            s.fail("Record for a little longer to see the graph.");
-        } else {
-            s.clip = Arc::new(phrase.clip(auto_stop));
-            s.cue = 0;
-            s.zoom = false;
-            s.measure();
-            s.play(0);
-        }
-        drop(s);
-        self.render();
+        self.act(|s| {
+            let Stage::Recording(mut recorder, mut recording) = std::mem::take(&mut s.stage) else {
+                return;
+            };
+            // Stop may arrive between timer ticks. Include the last buffered syllable.
+            let tail = recorder.take();
+            drop(recorder);
+            match tail {
+                Err(message) => s.fail(message),
+                Ok(chunk) => {
+                    recording.capture(&chunk, auto_stop);
+                    if recording.samples.len() < recording.window() {
+                        s.fail("That was too short. Record for a little longer.");
+                    } else {
+                        s.finish(recording.clip(auto_stop), motion(RISE));
+                    }
+                }
+            }
+        });
     }
 
     fn render(&self) {
-        let s = self.state.borrow();
-        let position = match &s.stage {
-            Stage::Playing(preview) => preview.position(),
-            _ => s.cue,
-        };
-        self.ui.render(&s, position);
+        self.ui.render(&self.state.borrow());
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ROOM: f32 = 0.0006;
-    const VOICE: f32 = 0.03;
-
-    fn recorded(rate: f64, parts: &[(f32, f64)]) -> (Phrase, Progress) {
-        let mut phrase = Phrase::new(rate);
-        let mut progress = Progress::Waiting;
-        for &(amplitude, seconds) in parts {
-            let mut left = (seconds * rate) as usize;
-            while left > 0 && !matches!(progress, Progress::Done | Progress::Unheard) {
-                let count = left.min((rate * 0.06) as usize);
-                let start = phrase.samples.len();
-                let chunk: Vec<f32> = (start..start + count)
-                    .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
-                    .collect();
-                progress = phrase.capture(&chunk, true);
-                left -= count;
-            }
-        }
-        (phrase, progress)
-    }
-
-    fn seconds(phrase: &Phrase) -> f64 {
-        phrase.samples.len() as f64 / phrase.rate
-    }
-
-    #[test]
-    fn a_recording_stays_until_apps_hear_another_microphone() {
-        let mut s = State::default();
-        s.follow(Some(1));
-        s.settings.floor = -62;
-        s.clip = Arc::new(vec![VOICE; 10]);
-        s.measure();
-        for heard in [None, Some(1), Some(1)] {
-            s.message = "Muted".into();
-            let changed = s.heard != heard;
-            s.follow(heard);
-            assert_eq!(s.message.is_empty(), changed);
-            assert_eq!(s.clip.len(), 10);
-        }
-        s.follow(Some(2));
-        assert!(s.clip.is_empty());
-        assert!(s.analysis.points.is_empty());
-        assert_eq!(s.settings.floor, -62);
-    }
-
-    #[test]
-    fn graph_keeps_long_pauses_and_caps_the_clip_at_fifteen_seconds() {
-        let mut phrase = Phrase::new(16000.);
-        for (amplitude, seconds) in [(ROOM, 1), (VOICE, 1), (ROOM, 9), (VOICE, 1)] {
-            assert_eq!(
-                phrase.capture(&vec![amplitude; 16000 * seconds], false),
-                Progress::Speaking
-            );
-        }
-        let clip = phrase.clip(false);
-        assert_eq!(clip.len(), 48000 * 12);
-        assert_eq!(clip[0], ROOM);
-        assert_eq!(clip[48000], VOICE);
-        assert_eq!(clip[48000 * 10], ROOM);
-        assert_eq!(clip[48000 * 11], VOICE);
-        assert_eq!(
-            phrase.capture(&vec![ROOM; 16000 * 4], false),
-            Progress::Done
-        );
-        assert_eq!(phrase.clip(false).len(), 48000 * 15);
-    }
-
-    #[test]
-    fn preview_choice_survives_settings_changes() {
-        let mut state = State::default();
-        assert_eq!(state.processing(), state.settings);
-        state.original = true;
-        state.settings.floor = -62;
-        assert_eq!(state.processing(), Settings::UNTOUCHED);
-        state.original = false;
-        assert_eq!(state.processing().floor, -62);
-    }
-
-    #[test]
-    fn a_pause_ends_the_recording_and_only_the_voice_is_kept() {
-        for rate in [16000., 44100., 48000., 96000.] {
-            let (phrase, progress) = recorded(rate, &[(ROOM, 2.), (VOICE, 1.5), (ROOM, 9.)]);
-            assert_eq!(progress, Progress::Done);
-            assert!((seconds(&phrase) - 4.7).abs() < 0.15);
-            let kept = phrase.clip(true).len() as f64 / RATE;
-            assert!((kept - (LEAD_IN + 1.5 + TAIL)).abs() < 0.15, "{kept}");
-        }
-    }
-
-    #[test]
-    fn short_gaps_between_words_dont_end_the_recording() {
-        let sentence = [
-            (VOICE, 0.6),
-            (ROOM, 0.8),
-            (VOICE, 0.6),
-            (ROOM, 0.8),
-            (VOICE, 0.6),
-        ];
-        let (phrase, progress) = recorded(RATE, &sentence);
-        assert_eq!(progress, Progress::Speaking);
-        assert!((seconds(&phrase) - 3.4).abs() < 0.01);
-        let (_, progress) = recorded(RATE, &[&sentence[..], &[(ROOM, 1.4)]].concat());
-        assert_eq!(progress, Progress::Done);
-    }
-
-    #[test]
-    fn speaking_right_away_keeps_the_first_word() {
-        let (phrase, progress) = recorded(RATE, &[(VOICE, 1.), (ROOM, 2.)]);
-        assert_eq!(progress, Progress::Done);
-        assert_eq!(phrase.clip(true)[0], VOICE);
-    }
-
-    #[test]
-    fn a_quiet_voice_in_a_noisy_room_is_heard() {
-        let (_, progress) = recorded(RATE, &[(0.004, 1.), (0.016, 1.), (0.004, 2.)]);
-        assert_eq!(progress, Progress::Done);
-    }
-
-    #[test]
-    fn silence_and_a_click_are_not_a_voice() {
-        for parts in [
-            &[(0., 9.)][..],
-            &[(ROOM, 9.)],
-            &[(ROOM, 1.), (0.5, 0.1), (ROOM, 9.)],
-            &[(0., 0.2), (ROOM, 9.)],
-        ] {
-            let (phrase, progress) = recorded(RATE, parts);
-            assert_eq!(progress, Progress::Unheard);
-            assert!((seconds(&phrase) - SILENT_SECONDS).abs() < 0.1);
-        }
-    }
-
-    #[test]
-    fn microphones_that_gate_pauses_to_digital_silence_still_end() {
-        let words = [(0., 1.), (0.01, 0.3), (VOICE, 0.6), (0.01, 0.3), (0., 3.)];
-        let (phrase, progress) = recorded(RATE, &words);
-        assert_eq!(progress, Progress::Done);
-        assert!(seconds(&phrase) < 3.6);
-    }
-
-    #[test]
-    fn talking_without_a_pause_stops_at_the_limit() {
-        let (phrase, progress) = recorded(RATE, &[(ROOM, 0.5), (VOICE, 30.)]);
-        assert_eq!(progress, Progress::Done);
-        assert!((seconds(&phrase) - MAX_SECONDS).abs() < 0.1);
-    }
-}
+mod tests;

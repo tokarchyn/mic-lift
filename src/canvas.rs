@@ -2,33 +2,184 @@ use crate::{
     App,
     panel::{FOOTER_ROW, HEIGHT, MARGIN, WIDTH, accent, rect, secondary},
 };
-use objc2::{MainThreadOnly, rc::Retained, runtime::Sel};
+use objc2::{
+    MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Sel},
+};
 use objc2_app_kit::*;
-use objc2_foundation::{MainThreadMarker, NSRect, NSString, ns_string};
+use objc2_foundation::{
+    MainThreadMarker, NSAttributedString, NSDictionary, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSSize, NSString, ns_string,
+};
 
 pub type Label = Retained<NSTextField>;
 pub type Button = Retained<NSButton>;
 pub type Surface = Retained<NSBox>;
 pub const BODY: f64 = WIDTH - 2. * MARGIN;
 pub const END: f64 = WIDTH - MARGIN;
+const LABEL_INSET: f64 = 2.;
 
 pub fn frame(x: f64, row: f64, width: f64, height: f64) -> NSRect {
     rect(x, HEIGHT - row - height * 0.5, width, height)
 }
 
-pub fn symbol(name: &str) -> Option<Retained<NSImage>> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+pub fn ink(hex: u32) -> Retained<NSColor> {
+    let channel = |shift: u32| f64::from(hex >> shift & 0xff) / 255.;
+    NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
 }
 
-pub fn set_icon(button: &NSButton, name: &str) {
-    let gap = match name {
-        "chevron.left" | "arrow.right" => "",
-        "play.fill" => "\u{2002}",
-        _ => " ",
+pub fn white(alpha: f64) -> Retained<NSColor> {
+    NSColor::colorWithWhite_alpha(1., alpha)
+}
+
+pub fn rounded(frame: NSRect, radius: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, radius, radius)
+}
+
+pub fn fill(frame: NSRect, color: &NSColor) {
+    color.set();
+    NSRectFillUsingOperation(frame, NSCompositingOperation::SourceOver);
+}
+
+pub fn numbers(size: f64, weight: NSFontWeight) -> Retained<NSFont> {
+    NSFont::monospacedDigitSystemFontOfSize_weight(size, weight)
+}
+
+pub struct Text {
+    line: Retained<NSAttributedString>,
+}
+
+impl Text {
+    pub fn new(text: &str, font: &NSFont, color: &NSColor) -> Self {
+        let style = NSMutableParagraphStyle::new();
+        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let attributes: Retained<NSDictionary<NSString, AnyObject>> = unsafe {
+            NSDictionary::from_slices(
+                &[
+                    NSFontAttributeName,
+                    NSForegroundColorAttributeName,
+                    NSParagraphStyleAttributeName,
+                ],
+                &[
+                    font as &AnyObject,
+                    color as &AnyObject,
+                    &style as &AnyObject,
+                ],
+            )
+        };
+        let line = unsafe {
+            NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes)
+        };
+        Self { line }
+    }
+
+    pub fn width(&self) -> f64 {
+        self.line.size().width
+    }
+
+    pub fn draw(&self, x: f64, middle: f64, width: f64) {
+        let height = self.line.size().height;
+        self.line
+            .drawInRect(rect(x, (middle - height / 2.).round(), width, height));
+    }
+
+    pub fn draw_centered(&self, x: f64, middle: f64) {
+        let width = self.width();
+        self.draw(x - width / 2., middle, width + 1.);
+    }
+
+    pub fn draw_ending(&self, end: f64, middle: f64) {
+        let width = self.width();
+        self.draw(end - width, middle, width + 1.);
+    }
+}
+
+pub fn draw_symbol(name: &str, size: f64, color: &NSColor, center: NSPoint) {
+    let Some(image) = sized_symbol(name, size, color) else {
+        return;
     };
-    let title = button.title().to_string();
-    button.setTitle(&NSString::from_str(&format!("{gap}{}", title.trim_start())));
-    button.setImage(symbol(name).as_deref());
+    let NSSize { width, height } = image.size();
+    unsafe {
+        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            rect(center.x - width / 2., center.y - height / 2., width, height),
+            NSRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.,
+            true,
+            None,
+        )
+    };
+}
+
+pub fn sized_symbol(name: &str, size: f64, color: &NSColor) -> Option<Retained<NSImage>> {
+    let look = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, unsafe {
+        NSFontWeightMedium
+    })
+    .configurationByApplyingConfiguration(
+        &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color),
+    );
+    symbol(name)?.imageWithSymbolConfiguration(&look)
+}
+
+define_class!(
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MicLiftBoard"]
+    pub struct Board;
+
+    unsafe impl NSObjectProtocol for Board {}
+
+    impl Board {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl Board {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
+    }
+
+    pub fn surface(&self, frame: NSRect, color: &NSColor, radius: f64) -> Surface {
+        let fill = NSBox::new(self.mtm());
+        fill.setBoxType(NSBoxType::Custom);
+        fill.setTitlePosition(NSTitlePosition::NoTitle);
+        fill.setBorderWidth(0.);
+        fill.setCornerRadius(radius);
+        fill.setFillColor(color);
+        fill.setFrame(frame);
+        self.addSubview(&fill);
+        fill
+    }
+
+    pub fn place(&self, item: &NSView, x: f64, middle: f64, width: f64, height: f64) {
+        item.setFrame(rect(x, (middle - height / 2.).round(), width, height));
+        self.addSubview(item);
+    }
+
+    pub fn label(&self, text: &str, font: &NSFont, color: &NSColor, at: (f64, f64, f64)) -> Label {
+        let item = NSTextField::labelWithString(&NSString::from_str(text), self.mtm());
+        item.setFont(Some(font));
+        item.setTextColor(Some(color));
+        item.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let height = item.fittingSize().height;
+        let (x, middle, width) = at;
+        self.place(
+            &item,
+            x - LABEL_INSET,
+            middle,
+            width + 2. * LABEL_INSET,
+            height,
+        );
+        item
+    }
+}
+
+pub fn symbol(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
 }
 
 pub fn primary_style(button: &NSButton) {

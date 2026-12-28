@@ -4,11 +4,12 @@ use crate::{
     stream::{self, Input, Output, Shared},
 };
 use crossbeam_utils::atomic::AtomicCell;
-use rtrb::Consumer;
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
+use rtrb::Consumer;
 use std::{
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     slice,
     sync::{
@@ -153,62 +154,6 @@ impl Callback for Tap {
 }
 
 #[derive(Default)]
-struct Playback {
-    clip: AtomicUsize,
-    position: AtomicUsize,
-    seek_after: AtomicUsize,
-    finished: AtomicBool,
-    bad_stream: AtomicBool,
-}
-
-struct Speaker {
-    state: Arc<Playback>,
-    clips: Vec<Arc<Vec<f32>>>,
-    // Keep seeks, sample switches and section boundaries in clip frames,
-    // even if the user moved to a different output after rendering.
-    position: f64,
-    step: f64,
-    end: usize,
-}
-
-impl Callback for Speaker {
-    const INPUT: bool = false;
-    fn bad_stream(&self) -> &AtomicBool {
-        &self.state.bad_stream
-    }
-    unsafe fn process(&mut self, buffers: &[AudioBuffer]) -> Option<()> {
-        if let Some(target) = self.state.seek_after.swap(0, Relaxed).checked_sub(1) {
-            self.position = target as f64;
-        }
-        let chosen = self.state.clip.load(Relaxed);
-        let clip = self.clips.get(chosen)?.get(..self.end)?;
-        let mut played = 0;
-        for b in buffers {
-            let channels = b.mNumberChannels as usize;
-            if channels == 0 || b.mData.is_null() {
-                continue;
-            }
-            let n = frames(b, b.mNumberChannels)?;
-            let out = unsafe { slice::from_raw_parts_mut(b.mData.cast::<f32>(), n * channels) };
-            for (i, frame) in out.chunks_exact_mut(channels).enumerate() {
-                let position = self.position + i as f64 * self.step;
-                let j = position as usize;
-                let a = clip.get(j).copied().unwrap_or(0.);
-                let b = clip.get(j + 1).copied().unwrap_or(a);
-                frame.fill(a + (b - a) * (position - j as f64) as f32);
-            }
-            played = n;
-        }
-        self.position += played as f64 * self.step;
-        self.state.position.store((self.position as usize).min(self.end), Relaxed);
-        if self.position >= clip.len() as f64 {
-            self.state.finished.store(true, Relaxed);
-        }
-        Some(())
-    }
-}
-
-#[derive(Default)]
 struct Rehearsal {
     settings: AtomicCell<Settings>,
     position: AtomicUsize,
@@ -216,10 +161,26 @@ struct Rehearsal {
     bad_stream: AtomicBool,
 }
 
+struct Lap {
+    range: Range<usize>,
+    start: Processor,
+}
+
+impl Lap {
+    const FADE: f32 = 240.;
+
+    fn fade(&self, heard: usize) -> f32 {
+        let start = heard.saturating_sub(self.range.start);
+        let end = self.range.end.saturating_sub(heard);
+        (start.min(end) as f32 / Self::FADE).min(1.)
+    }
+}
+
 struct Booth {
     state: Arc<Rehearsal>,
     clip: Arc<Vec<f32>>,
     processor: Processor,
+    lap: Option<Lap>,
     position: usize,
     step: f64,
     phase: f64,
@@ -234,6 +195,7 @@ impl Booth {
         rate: f64,
         output_rate: f64,
         position: usize,
+        lap: Option<Range<usize>>,
     ) -> Self {
         // Restore the envelope and limiter history before starting Core Audio.
         // A word just before the seek point can still be holding the gain down.
@@ -241,19 +203,32 @@ impl Booth {
         let position = position.min(clip.len());
         let mut next = 0.;
         // The limiter delays by LOOK samples and interpolation holds one more.
-        let start = if position == 0 {
+        let start = if position == 0 && lap.is_none() {
             0
         } else {
             position + LOOK + 1
         };
+        let mut lap = lap.map(|range| Lap {
+            range,
+            start: processor.clone(),
+        });
         for i in 0..start {
+            if let Some(lap) = &mut lap
+                && i == lap.range.start + LOOK
+            {
+                lap.start = processor.clone();
+            }
             next = processor.process(clip.get(i).copied().unwrap_or(0.));
+        }
+        if let Some(lap) = &lap {
+            next *= lap.fade(position);
         }
         state.position.store(position, Relaxed);
         Self {
             state,
             clip,
             processor,
+            lap,
             position: start,
             step: rate / output_rate,
             phase: 1.,
@@ -266,8 +241,17 @@ impl Booth {
         while self.phase >= 1. {
             self.phase -= 1.;
             self.last = self.next;
+            if let Some(lap) = &self.lap
+                && self.position >= lap.range.end + LOOK
+            {
+                self.processor.rewind(&lap.start);
+                self.position = lap.range.start + LOOK;
+            }
             let x = self.clip.get(self.position).copied().unwrap_or(0.);
             self.next = self.processor.process(x);
+            if let Some(lap) = &self.lap {
+                self.next *= lap.fade(self.position.saturating_sub(LOOK));
+            }
             self.position += 1;
         }
         let y = self.last + (self.next - self.last) * self.phase as f32;
@@ -302,10 +286,12 @@ impl Callback for Booth {
             }
         }
         let end = self.clip.len();
+        let earliest = self.lap.as_ref().map_or(0, |lap| lap.range.start);
+        let heard = self.position.saturating_sub(LOOK + 1);
         self.state
             .position
-            .store(self.position.saturating_sub(LOOK + 1).min(end), Relaxed);
-        if self.position > end + LOOK {
+            .store(heard.clamp(earliest, end.max(earliest)), Relaxed);
+        if self.lap.is_none() && self.position > end + LOOK {
             self.state.finished.store(true, Relaxed);
         }
         Some(())
@@ -492,59 +478,6 @@ impl Monitor {
     }
 }
 
-pub struct Player {
-    _output: Registration<Speaker>,
-    state: Arc<Playback>,
-}
-
-impl Player {
-    pub fn start(
-        device: u32,
-        clips: Vec<Arc<Vec<f32>>>,
-        clip: usize,
-        position: usize,
-        end: usize,
-        step: f64,
-    ) -> Result<Self, i32> {
-        let state = Arc::new(Playback::default());
-        state.clip.store(clip, Relaxed);
-        state.position.store(position, Relaxed);
-        let speaker = Speaker {
-            state: state.clone(),
-            clips,
-            position: position as f64,
-            step,
-            end,
-        };
-        Ok(Self {
-            _output: Registration::start(device, speaker)?,
-            state,
-        })
-    }
-
-    pub fn select(&self, clip: usize) {
-        self.state.clip.store(clip, Relaxed);
-    }
-
-    pub fn position(&self) -> usize {
-        self.state.position.load(Relaxed)
-    }
-
-    pub fn seek(&self, position: usize) {
-        self.state.seek_after.store(position + 1, Relaxed);
-        self.state.position.store(position, Relaxed);
-        self.state.finished.store(false, Relaxed);
-    }
-
-    pub fn finished(&self) -> bool {
-        self.state.finished.load(Relaxed)
-    }
-
-    pub fn failed(&self) -> bool {
-        self.state.bad_stream.load(Relaxed)
-    }
-}
-
 pub struct Preview {
     _output: Registration<Booth>,
     state: Arc<Rehearsal>,
@@ -557,12 +490,13 @@ impl Preview {
         rate: f64,
         clip: Arc<Vec<f32>>,
         position: usize,
+        lap: Option<Range<usize>>,
         settings: Settings,
     ) -> Result<Self, i32> {
         let state = Arc::<Rehearsal>::default();
         state.settings.store(settings);
         let (device, output_rate) = output;
-        let booth = Booth::new(state.clone(), clip, rate, output_rate, position);
+        let booth = Booth::new(state.clone(), clip, rate, output_rate, position, lap);
         Ok(Self {
             _output: Registration::start(device, booth)?,
             state,

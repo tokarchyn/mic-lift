@@ -25,8 +25,9 @@ Run these from the repository root:
 
 `./test.sh` checks the audio pipeline (gain, limiting, clock drift,
 stereo layouts and resampling), keeping microphones muted and naming the
-app that changed them, Hear yourself, Tune your voice, update checks, driver
-installs and updates, uninstalling, and the window layout. The tests make
+app that changed them, recording and looped playback, automatic tuning, the
+settings graph, update checks, driver installs and updates, uninstalling, and
+the window layout. The tests make
 their audio in memory and never touch audio devices or need microphone
 access.
 
