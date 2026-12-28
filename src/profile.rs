@@ -84,6 +84,22 @@ impl Profile {
         }
     }
 
+    fn audible(self) -> Settings {
+        let plain = Settings::default();
+        match self.settings() {
+            settings if settings.smart => settings,
+            settings => Settings {
+                floor: plain.floor,
+                goal: plain.goal,
+                ..settings
+            },
+        }
+    }
+
+    pub fn sounds_like(self, other: Self) -> bool {
+        self.audible() == other.audible()
+    }
+
     pub fn boost(self) -> f32 {
         self.settings().boost()
     }
@@ -150,6 +166,25 @@ mod tests {
             ..off
         };
         assert_eq!(on.settings().peak, -5);
+    }
+
+    #[test]
+    fn settings_that_change_nothing_you_hear_count_as_the_same() {
+        let fixed = Profile::default().with_mode(false);
+        assert!(fixed.sounds_like(Profile {
+            floor: -70,
+            ..fixed
+        }));
+        assert!(!fixed.sounds_like(Profile::default()));
+        let open = Profile {
+            limiter: false,
+            ..Profile::default()
+        };
+        assert!(open.sounds_like(Profile {
+            ceiling: -9,
+            ..open
+        }));
+        assert!(!open.sounds_like(Profile { floor: -70, ..open }));
     }
 
     #[test]

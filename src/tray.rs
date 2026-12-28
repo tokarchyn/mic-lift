@@ -1,4 +1,8 @@
-use crate::{App, icon, mute::Report};
+use crate::{
+    App, icon,
+    library::{Kind, Row},
+    mute::Report,
+};
 use objc2::{
     MainThreadOnly,
     rc::Retained,
@@ -13,6 +17,8 @@ use objc2_foundation::{
 use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
 use std::cell::{Cell, RefCell};
 
+pub const DEFAULT_PROFILE: u32 = 0;
+
 pub struct Tray {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
@@ -23,6 +29,8 @@ pub struct Tray {
     toggle: Retained<NSMenuItem>,
     source: Retained<NSMenuItem>,
     pub sources: Retained<NSMenu>,
+    profile: Retained<NSMenuItem>,
+    profiles: Retained<NSMenu>,
     pub microphones: Retained<NSMenu>,
     pub ignored: Retained<NSMenu>,
     login: Retained<NSMenuItem>,
@@ -126,6 +134,10 @@ impl Tray {
         let sources = NSMenu::new(mtm);
         let source = add("Source Microphone", None, ns_string!("waveform.and.mic"));
         source.setSubmenu(Some(&sources));
+        let profiles = NSMenu::new(mtm);
+        profiles.setAutoenablesItems(false);
+        let profile = add("Profile", None, ns_string!("person.wave.2"));
+        profile.setSubmenu(Some(&profiles));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let microphones = NSMenu::new(mtm);
         add("Mac Microphone", None, ns_string!("mic")).setSubmenu(Some(&microphones));
@@ -159,6 +171,8 @@ impl Tray {
             toggle,
             source,
             sources,
+            profile,
+            profiles,
             microphones,
             ignored,
             login,
@@ -184,6 +198,7 @@ impl Tray {
         self.toggle.setState(on.into());
         self.toggle.setEnabled(!pending);
         self.source.setHidden(!on);
+        self.profile.setHidden(!on);
         self.message.replace(message.to_string());
         self.live.set(live);
         self.draw();
@@ -265,6 +280,37 @@ impl Tray {
             "{state}\n{}",
             self.message.borrow()
         ))));
+    }
+
+    pub fn show_profiles(&self, app: &App, title: &str, saved: bool, rows: &[Row]) {
+        let menu = &self.profiles;
+        menu.removeAllItems();
+        let add = |title: &str, action, checked: bool| {
+            let item = unsafe {
+                menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(title),
+                    action,
+                    ns_string!(""),
+                )
+            };
+            unsafe { item.setTarget(Some(app)) };
+            item.setState(checked.into());
+            item
+        };
+        if !saved {
+            add(title, None, true);
+            menu.addItem(&NSMenuItem::separatorItem(self.toggle.mtm()));
+        }
+        for row in rows {
+            let id = match row.kind {
+                Kind::Named(id) => id,
+                Kind::Default => DEFAULT_PROFILE,
+                Kind::Now | Kind::Earlier => continue,
+            };
+            let current = saved && row.title == title;
+            let item = add(&row.title, Some(sel!(profile:)), current);
+            item.setTag(id as isize);
+        }
     }
 
     pub fn show_update(&self, version: Option<&str>) {

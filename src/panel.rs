@@ -3,100 +3,21 @@ use crate::{
     canvas::Canvas,
     dsp::Settings,
     hear::{Bar, Hear, Review},
-    profile::{LARGEST_BOOST, Profile},
+    library::Library,
+    profile::Profile,
+    store,
     stream::Levels,
     waveform::Waveform,
 };
-use objc2::{
-    MainThreadOnly,
-    rc::Retained,
-    runtime::{AnyObject, ProtocolObject},
-    sel,
-};
+use objc2::{MainThreadOnly, rc::Retained, runtime::ProtocolObject, sel};
 use objc2_app_kit::*;
-use objc2_foundation::{
-    NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults, ns_string,
-};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use std::{
     cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
 type Label = Retained<NSTextField>;
-
-const MODE: &str = "Mode";
-const BOOST: &str = "Boost";
-const FLOOR: &str = "QuietFloor";
-const GOAL: &str = "VoiceTarget";
-const PEAK: &str = "PeakCeiling";
-const LOW_CUT: &str = "LowCut";
-const LIMITER: &str = "PeakLimiter";
-const KEYS: [&str; 7] = [MODE, BOOST, FLOOR, GOAL, PEAK, LOW_CUT, LIMITER];
-const SMART: f64 = 0.;
-const FIXED: f64 = 1.;
-
-fn stored(key: &str) -> Option<f64> {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(key);
-    defaults
-        .objectForKey(&key)
-        .map(|_| defaults.doubleForKey(&key))
-}
-
-fn store(key: &str, value: f64) {
-    NSUserDefaults::standardUserDefaults().setDouble_forKey(value, &NSString::from_str(key));
-}
-
-fn profile_key(source: &str) -> Retained<NSString> {
-    NSString::from_str(&format!("Settings {source}"))
-}
-
-fn profile(source: &str) -> Option<Retained<NSDictionary<NSString, AnyObject>>> {
-    NSUserDefaults::standardUserDefaults().dictionaryForKey(&profile_key(source))
-}
-
-fn number(profile: &NSDictionary<NSString, AnyObject>, key: &str) -> Option<f64> {
-    let value = profile.objectForKey(&NSString::from_str(key))?;
-    value.downcast::<NSNumber>().ok().map(|n| n.doubleValue())
-}
-
-fn store_profile(source: &str, values: [f64; 7]) {
-    let keys = KEYS.map(NSString::from_str);
-    let numbers = values.map(NSNumber::new_f64);
-    let profile = NSDictionary::from_slices(
-        &keys.each_ref().map(|k| &**k),
-        &numbers.each_ref().map(|n| &**n),
-    );
-    unsafe {
-        NSUserDefaults::standardUserDefaults()
-            .setObject_forKey(Some(&profile), &profile_key(source))
-    };
-}
-
-fn stored_profile(saved: impl Fn(&str) -> Option<f64>) -> Profile {
-    let plain = Profile::default();
-    let level =
-        |key, usual: i8| saved(key).map_or(usual, |value| value.round().clamp(-90., 0.) as i8);
-    let switch = |key, usual| saved(key).map_or(usual, |value| value != 0.);
-    Profile {
-        smart: saved(MODE).is_none_or(|mode| mode == SMART),
-        low_cut: switch(LOW_CUT, plain.low_cut),
-        limiter: switch(LIMITER, plain.limiter),
-        boost_tenths: saved(BOOST).map_or(plain.boost_tenths, |boost| {
-            (boost.clamp(0., LARGEST_BOOST) * 10.).round() as u16
-        }),
-        floor: level(FLOOR, plain.floor),
-        goal: level(GOAL, plain.goal),
-        ceiling: level(PEAK, plain.ceiling),
-    }
-}
-
-fn forget_unassigned() {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    for key in KEYS {
-        defaults.removeObjectForKey(&NSString::from_str(key));
-    }
-}
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -237,6 +158,7 @@ pub struct Panel {
     reduction: Label,
     readouts: RefCell<ReadoutClock>,
     saved: Cell<Option<Profile>>,
+    shelved: RefCell<Library>,
     source_uid: RefCell<Option<String>>,
     pub hear: Hear,
 }
@@ -324,7 +246,7 @@ impl Panel {
         let config_height = NSScreen::mainScreen(mtm).map_or(HEIGHT, |screen| {
             configuration_height(bar.page_height(), screen.visibleFrame().size.height)
         });
-        let hear = Hear::new(Review::new(app, bar, config_height));
+        let hear = Hear::new(app, Review::new(app, bar, config_height));
         let configuration: Retained<NSView> = hear.ui().view.clone().into_super();
         // Keep navigation and the title bar together throughout the native resize.
         home.view
@@ -506,6 +428,9 @@ impl Panel {
         group(&home, 394., 584.);
         heading(&home, "Enhancement", ns_string!("sparkles"), 420.);
         let enhancement = switch(&home, "Enhancement", 420., sel!(toggle:));
+        let opener = &hear.list.opener;
+        let opener_end = enhancement.frame().origin.x - 8.;
+        home.add(opener, opener_end - 80., 420., 80., 26.);
         for row in [446., 489., 532.] {
             divider(&home, row);
         }
@@ -590,6 +515,7 @@ impl Panel {
             reduction,
             readouts: RefCell::default(),
             saved: Cell::default(),
+            shelved: RefCell::default(),
             source_uid: RefCell::default(),
             hear,
         };
@@ -603,6 +529,7 @@ impl Panel {
             self.wave.clear_peaks();
             self.hear.ui().live_wave().clear_peaks();
         }
+        self.hear.refresh();
         NSApplication::sharedApplication(self.window.mtm()).activate();
         self.window.makeKeyAndOrderFront(None);
     }
@@ -620,7 +547,12 @@ impl Panel {
 
     pub fn takes_keys(&self, event: &NSEvent) -> bool {
         let ours = event.window(self.window.mtm()).as_ref() == Some(&self.window);
-        ours && self.is_configuring()
+        ours && (self.is_configuring() || !self.home.isHidden())
+    }
+
+    pub fn open_profiles(&self) {
+        let source = self.source_uid.borrow().clone();
+        self.hear.open_list(|| store::others(source.as_deref()));
     }
 
     pub fn is_configuring(&self) -> bool {
@@ -651,6 +583,7 @@ impl Panel {
     }
 
     pub fn close(&self) {
+        self.hear.list.close();
         self.hear.discard();
         self.configuring.set(false);
         if !self.configuration.isHidden() {
@@ -708,52 +641,37 @@ impl Panel {
         if uid.is_none() || *self.source_uid.borrow() == uid {
             return false;
         }
+        self.put_away();
         self.load(uid);
         true
     }
 
     fn load(&self, uid: Option<String>) {
-        let saved = uid.as_deref().and_then(profile);
-        let unassigned = KEYS.iter().any(|key| stored(key).is_some());
-        let adopting = uid.is_some() && saved.is_none() && unassigned;
-        let unknown = uid.is_none();
+        let (profile, library) = store::load(uid.as_deref());
         self.source_uid.replace(uid);
-        let profile = match saved {
-            Some(profile) => stored_profile(|key| number(&profile, key)),
-            None if adopting || unknown => stored_profile(stored),
-            None => Profile::default(),
-        };
-        self.hear.load(profile);
         self.saved.set(None);
+        self.hear.load(profile, library);
         self.save();
-        if adopting {
-            forget_unassigned();
-        }
     }
 
     pub fn save(&self) -> bool {
+        let source = self.source_uid.borrow();
+        let library = self.hear.library();
+        if *self.shelved.borrow() != library {
+            store::save_library(source.as_deref(), &library);
+            self.shelved.replace(library);
+        }
         let profile = self.hear.profile();
         if self.saved.replace(Some(profile)) == Some(profile) {
             return false;
         }
-        let values = [
-            if profile.smart { SMART } else { FIXED },
-            profile.boost().into(),
-            profile.floor.into(),
-            profile.goal.into(),
-            profile.ceiling.into(),
-            f64::from(u8::from(profile.low_cut)),
-            f64::from(u8::from(profile.limiter)),
-        ];
-        match self.source_uid.borrow().as_deref() {
-            Some(source) => store_profile(source, values),
-            None => {
-                for (key, value) in KEYS.into_iter().zip(values) {
-                    store(key, value);
-                }
-            }
-        }
+        store::save_profile(source.as_deref(), profile);
         true
+    }
+
+    pub fn put_away(&self) {
+        self.hear.bank();
+        self.save();
     }
 
     pub fn settings(&self) -> Settings {
@@ -902,24 +820,6 @@ mod tests {
             assert!(height <= available - 16.);
             assert!((HEIGHT..=734.).contains(&height));
         }
-    }
-
-    #[test]
-    fn saved_settings_survive_and_missing_ones_use_the_defaults() {
-        assert_eq!(stored_profile(|_| None), Profile::default());
-        let saved = |key: &str| match key {
-            MODE => Some(1.),
-            BOOST => Some(24.04),
-            FLOOR => Some(-85.4),
-            PEAK => Some(-3.),
-            LIMITER => Some(0.),
-            _ => None,
-        };
-        let profile = stored_profile(saved);
-        assert!(!profile.smart && !profile.limiter);
-        assert_eq!((profile.boost_tenths, profile.floor), (240, -85));
-        assert_eq!((profile.ceiling, profile.settings().peak), (-3, 0));
-        assert_eq!(profile.goal, Profile::default().goal);
     }
 
     #[test]

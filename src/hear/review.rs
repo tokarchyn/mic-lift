@@ -32,6 +32,7 @@ const PROMPT: f64 = 292.;
 const SLIDER_X: f64 = 332.;
 const END: f64 = CARD_WIDTH - 16.;
 const HALF: f64 = CARD_WIDTH / 2.;
+const TUNE_X: f64 = WIDTH - MARGIN - 152.;
 
 #[derive(Clone, Copy)]
 pub struct Bar {
@@ -68,7 +69,7 @@ pub struct Review {
     pub view: Retained<Board>,
     app: Retained<App>,
     help: Help,
-    reset: Retained<Plate>,
+    undo: Retained<Plate>,
     tune: Retained<Plate>,
     recording: Retained<Board>,
     play: Retained<Plate>,
@@ -156,16 +157,27 @@ impl Review {
             &bright(),
             (title_x, bar.middle, 200.),
         );
-        let reset = plate(
-            "Reset",
-            "arrow.counterclockwise",
-            sel!(reset:),
+        let undo = plate(
+            "Undo changes",
+            "arrow.uturn.backward",
+            sel!(undoChanges:),
             Skin::PLAIN,
             small,
         );
-        view.place(&reset, 422., bar.middle, 70., 24.);
-        let tune = plate("", "wand.and.stars", sel!(hearTune:), Skin::TINTED, small);
-        view.place(&tune, WIDTH - MARGIN - 152., bar.middle, 152., 24.);
+        let width = undo.natural_width() + 16.;
+        view.place(&undo, TUNE_X - 8. - width, bar.middle, width, 24.);
+        let tune = plate(
+            "Tune automatically",
+            "wand.and.stars",
+            sel!(hearTune:),
+            Skin::TINTED,
+            small,
+        );
+        tune.describe(
+            "Tune automatically",
+            "Fit every setting to this recording",
+        );
+        view.place(&tune, TUNE_X, bar.middle, WIDTH - MARGIN - TUNE_X, 24.);
 
         let top = bar.height() + GAP;
         let plot = PLOT - (bar.page_height() - height).max(0.);
@@ -314,7 +326,7 @@ impl Review {
             view,
             app: objc2::Message::retain(app),
             help,
-            reset,
+            undo,
             tune,
             recording,
             play,
@@ -415,53 +427,16 @@ impl Review {
         for view in [&self.recording, &self.controls] {
             view.setHidden(!ready);
         }
-        self.reset.setHidden(!ready);
+        let changed = s.library.before_changes(s.profile).is_some();
+        self.undo.setHidden(!ready || !changed);
         self.tune.setHidden(!ready);
         self.prompt.render(s, ready, &self.auto_stop);
         if !ready {
             return;
         }
 
-        let undo_reset = s.profile == Profile::default() && s.kept.is_some();
-        self.reset
-            .setEnabled(s.profile != Profile::default() || undo_reset);
-        let (title, symbol, tip) = if undo_reset {
-            (
-                "Undo reset",
-                "arrow.uturn.backward",
-                "Bring back your settings",
-            )
-        } else {
-            (
-                "Reset",
-                "arrow.counterclockwise",
-                "Go back to Mic Lift’s own settings",
-            )
-        };
-        self.reset.dress(title, symbol, Skin::PLAIN);
-        self.reset.describe(title, tip);
-        let width = self.reset.natural_width() + 16.;
-        let mut frame = self.reset.frame();
-        frame.origin.x += frame.size.width - width;
-        frame.size.width = width;
-        self.reset.setFrame(frame);
-        let (title, symbol, skin, tip) = if s.before.is_some() {
-            (
-                "Undo tuning",
-                "arrow.uturn.backward",
-                Skin::RAISED,
-                "Bring back the settings from before",
-            )
-        } else {
-            (
-                "Tune automatically",
-                "wand.and.stars",
-                Skin::TINTED,
-                "Fit every setting to this recording",
-            )
-        };
-        self.tune.dress(title, symbol, skin);
-        self.tune.describe(title, tip);
+        self.undo
+            .describe("Undo changes", &s.library.way_back(s.profile));
 
         let (title, symbol, tip) = if s.is_playing() {
             ("Stop", "stop.fill", "Stop (Space)")
@@ -574,6 +549,7 @@ impl Review {
                     icon: if marked && !airy { 8. } else { 9. },
                     gap: if airy { 5. } else { 3. },
                     icon_waits: segment.is_room(),
+                    ..Shape::REGULAR
                 };
                 let button = Plate::new(
                     &self.app,
@@ -601,6 +577,7 @@ impl Review {
         let Some((scene, words, notch)) = s.view() else {
             return;
         };
+        self.tune.cheer("Tuned", s.cheer());
         let boost = scene.picture.boost;
         if (self.boost.floatValue() - boost).abs() > 0.04 {
             self.boost.setFloatValue(boost);

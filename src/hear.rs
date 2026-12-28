@@ -1,21 +1,28 @@
 mod analysis;
 mod auto;
 mod band;
+mod choice;
 mod graph;
+mod list;
 mod reading;
 mod review;
 
 use crate::{
+    App,
     audio::{Preview, Recorder},
-    devices,
+    dates, devices,
     dsp::{Settings, db},
+    library::{Base, Kind, Library, Row},
+    plate::Cheer,
     profile::{Level, Profile},
+    store::Shelf,
 };
 use analysis::{Analysis, MS, Segment, Speech, segments};
 use auto::Outcome;
 use band::{Words, ease};
 pub use graph::Graph;
 use graph::{Ask, Grip, PLOT_WIDTH, Picture, Scene, Scrub};
+pub use list::List;
 use objc2_app_kit::NSWorkspace;
 use reading::{Cause, Note, Reader, Spot};
 pub use review::{Bar, Review};
@@ -246,19 +253,25 @@ struct Told {
     at: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Origin {
+    profile: Profile,
+    base: Base,
+}
+
 #[derive(Default)]
 struct History {
-    past: Vec<Profile>,
-    ahead: Vec<Profile>,
+    past: Vec<Origin>,
+    ahead: Vec<Origin>,
     touched: Option<(Cause, Instant)>,
     held: bool,
 }
 
 impl History {
-    fn remember(&mut self, from: Profile, to: Profile, grip: Grip) {
+    fn remember(&mut self, from: Origin, to: Profile, grip: Grip) {
         let control = Level::ALL
             .into_iter()
-            .find(|&level| from.level(level) != to.level(level))
+            .find(|&level| from.profile.level(level) != to.level(level))
             .map_or(Cause::Boost, Cause::Line);
         let same = match grip {
             Grip::Fresh => false,
@@ -275,14 +288,14 @@ impl History {
         self.touched = (grip != Grip::Fresh).then(|| (control, Instant::now()));
     }
 
-    fn step(&mut self, profile: Profile, forward: bool) -> Option<Profile> {
+    fn step(&mut self, current: Origin, forward: bool) -> Option<Origin> {
         let (from, to) = if forward {
             (&mut self.ahead, &mut self.past)
         } else {
             (&mut self.past, &mut self.ahead)
         };
         let next = from.pop()?;
-        to.push(profile);
+        to.push(current);
         self.touched = None;
         Some(next)
     }
@@ -308,7 +321,10 @@ struct State {
     take: Option<Take>,
     takes: usize,
     profile: Profile,
+    library: Library,
+    since: Option<Instant>,
     original: bool,
+    round: bool,
     cue: usize,
     resume: bool,
     focus: Option<usize>,
@@ -316,8 +332,7 @@ struct State {
     again: Option<usize>,
     told: Option<Told>,
     history: History,
-    kept: Option<Profile>,
-    before: Option<(Profile, Profile)>,
+    tuned_at: Option<Instant>,
     job: Option<JoinHandle<Outcome>>,
     glide: Option<Glide>,
     message: String,
@@ -365,6 +380,9 @@ impl State {
             mic: self.mic,
             live: self.live,
             profile: self.profile,
+            library: std::mem::take(&mut self.library),
+            since: self.since,
+            history: std::mem::take(&mut self.history),
             takes: self.takes,
             ..Self::default()
         };
@@ -382,11 +400,53 @@ impl State {
         }
     }
 
-    fn load(&mut self, profile: Profile) {
+    fn load(&mut self, profile: Profile, library: Library) {
+        self.library = library;
+        self.since = Some(Instant::now());
         self.adopt(profile, None);
         self.history = History::default();
-        self.kept = None;
         self.job = None;
+    }
+
+    fn origin(&self) -> Origin {
+        Origin {
+            profile: self.profile,
+            base: self.library.base_after(self.profile),
+        }
+    }
+
+    fn spent(&mut self) -> u64 {
+        let since = self.since.replace(Instant::now());
+        since.map_or(0, |since| since.elapsed().as_secs())
+    }
+
+    fn bank(&mut self) {
+        self.library.used += self.spent();
+    }
+
+    fn turn_to(&mut self, next: Origin, picked: bool, time: Option<Duration>) {
+        if next.profile != self.profile {
+            let spent = self.spent();
+            self.library
+                .leave(self.profile, spent, picked, dates::now());
+        }
+        self.library.base = next.base;
+        self.adopt(next.profile, time);
+    }
+
+    fn choose(&mut self, next: Origin, time: Option<Duration>) {
+        self.history.held = false;
+        self.history
+            .remember(self.origin(), next.profile, Grip::Fresh);
+        self.turn_to(next, true, time);
+    }
+
+    fn pick(&mut self, next: Origin, time: Option<Duration>) {
+        if next.profile.sounds_like(self.profile) {
+            self.library.base = next.base;
+        } else {
+            self.choose(next, time);
+        }
     }
 
     fn shown_picture(&self) -> Picture {
@@ -419,6 +479,7 @@ impl State {
         {
             self.glide = None;
         }
+        self.tuned_at = self.tuned_at.filter(|at| at.elapsed() < Cheer::TIME);
         let told = self.told.as_ref();
         if self.is_playing() && told.is_some_and(|told| told.at.elapsed() > NOTE_TIME) {
             self.told = None;
@@ -430,12 +491,7 @@ impl State {
         self.profile = profile;
         self.told = None;
         self.message.clear();
-        if self.before.is_some_and(|(_, tuned)| tuned != profile) {
-            self.before = None;
-        }
-        if profile != Profile::default() {
-            self.kept = None;
-        }
+        self.tuned_at = None;
         self.listen(false);
         if let Some(take) = &mut self.take {
             take.measure(&self.clip, profile);
@@ -448,15 +504,16 @@ impl State {
             self.history.held = false;
         }
         if profile != self.profile {
-            self.history.remember(self.profile, profile, grip);
-            self.adopt(profile, time);
+            let from = self.origin();
+            self.history.remember(from, profile, grip);
+            let next = Origin { profile, ..from };
+            self.turn_to(next, false, time);
         }
     }
 
     fn step_history(&mut self, forward: bool, time: Option<Duration>) {
-        if let Some(profile) = self.history.step(self.profile, forward) {
-            self.kept = None;
-            self.adopt(profile, time);
+        if let Some(next) = self.history.step(self.origin(), forward) {
+            self.turn_to(next, false, time);
         }
     }
 
@@ -470,34 +527,35 @@ impl State {
         }
     }
 
-    fn reset(&mut self, time: Option<Duration>) {
-        if self.profile != Profile::default() {
-            let profile = self.profile;
-            self.change(Profile::default(), Grip::Fresh, time);
-            self.kept = Some(profile);
-        } else if let Some(profile) = self.kept {
-            self.change(profile, Grip::Fresh, time);
+    fn undo_changes(&mut self, time: Option<Duration>) {
+        if let Some(profile) = self.library.before_changes(self.profile) {
+            let base = self.library.base;
+            self.choose(Origin { profile, base }, time);
         }
     }
 
-    fn untune(&mut self, time: Option<Duration>) -> bool {
-        let Some((from, _)) = self.before.take() else {
-            return false;
-        };
-        self.change(from, Grip::Fresh, time);
-        true
+    fn cheer(&self) -> Cheer {
+        self.tuned_at.map_or(Cheer::default(), |at| {
+            Cheer::at(at.elapsed(), motion(Cheer::TIME).is_none())
+        })
     }
 
     fn use_tuning(&mut self, outcome: Outcome, time: Option<Duration>) {
-        let from = self.profile;
+        let origin = self.origin();
+        let from = origin.profile;
         let next = match outcome {
             Outcome::Tuned(tuning) => from.tuned(tuning.settings),
             _ => from,
         };
-        self.change(next, Grip::Fresh, time);
         if next != from {
-            self.before = Some((from, next));
+            let tuned = Origin {
+                profile: next,
+                ..origin
+            };
+            self.choose(tuned, time);
+            self.library.tuned = Some((next, dates::now()));
         }
+        self.tuned_at = matches!(outcome, Outcome::Tuned(_)).then(Instant::now);
         self.listen(false);
         self.message.clear();
         let furthest = self.furthest();
@@ -516,8 +574,14 @@ impl State {
     }
 
     fn lap(&self) -> Option<Range<usize>> {
-        let part = self.take.as_ref()?.segments.get(self.looped?)?;
-        Some(part.shown.start * MS..part.shown.end * MS)
+        let take = self.take.as_ref()?;
+        match self.looped {
+            Some(part) => {
+                let shown = &take.segments.get(part)?.shown;
+                Some(shown.start * MS..shown.end * MS)
+            }
+            None => self.round.then_some(0..self.clip.len()),
+        }
     }
 
     fn play(&mut self, position: usize) {
@@ -539,7 +603,16 @@ impl State {
         }
     }
 
+    fn play_round(&mut self) {
+        self.round = true;
+        self.looped = None;
+        self.focus = None;
+        self.told = None;
+        self.play(0);
+    }
+
     fn play_all(&mut self) {
+        self.round = false;
         self.looped = None;
         self.focus = None;
         self.told = None;
@@ -554,6 +627,7 @@ impl State {
             .starts
             .saturating_sub(LOOP_LEAD)
             .max(segment.shown.start);
+        self.round = false;
         self.looped = Some(part);
         self.focus = None;
         self.told = None;
@@ -564,6 +638,7 @@ impl State {
         self.cue = self.position().min(self.clip.len().saturating_sub(1));
         self.stage = Stage::Idle;
         self.resume = false;
+        self.round = false;
         self.told = None;
         self.focus = self.looped.take();
     }
@@ -637,7 +712,6 @@ impl State {
         self.take = Some(take);
         self.takes += 1;
         self.glide(flat, rise);
-        self.before = None;
         self.job = None;
         self.original = false;
         self.play_all();
@@ -702,13 +776,15 @@ fn motion(time: Duration) -> Option<Duration> {
 
 pub struct Hear {
     ui: Review,
+    pub list: List,
     state: RefCell<State>,
 }
 
 impl Hear {
-    pub fn new(ui: Review) -> Self {
+    pub fn new(app: &App, ui: Review) -> Self {
         let hear = Self {
             ui,
+            list: List::new(app),
             state: RefCell::default(),
         };
         hear.render();
@@ -730,7 +806,7 @@ impl Hear {
 
     pub fn is_moving(&self) -> bool {
         let s = self.state.borrow();
-        s.is_playing() || s.glide.is_some() || self.ui.is_moving()
+        s.is_playing() || s.glide.is_some() || s.tuned_at.is_some() || self.ui.is_moving()
     }
 
     fn act(&self, action: impl FnOnce(&mut State)) {
@@ -738,8 +814,16 @@ impl Hear {
         self.render();
     }
 
-    pub fn load(&self, profile: Profile) {
-        self.act(|s| s.load(profile));
+    pub fn load(&self, profile: Profile, library: Library) {
+        self.act(|s| s.load(profile, library));
+    }
+
+    pub fn library(&self) -> Library {
+        self.state.borrow().library.clone()
+    }
+
+    pub fn bank(&self) {
+        self.state.borrow_mut().bank();
     }
 
     pub fn set_live(&self, live: bool) {
@@ -852,13 +936,13 @@ impl Hear {
         });
     }
 
-    pub fn reset(&self) {
-        self.act(|s| s.reset(motion(TUNE)));
+    pub fn undo_changes(&self) {
+        self.act(|s| s.undo_changes(motion(CHANGE)));
     }
 
     pub fn tune(&self) {
         self.act(|s| {
-            if s.job.is_some() || s.take.is_none() || s.untune(motion(TUNE)) {
+            if s.job.is_some() || s.take.is_none() {
                 return;
             }
             let (clip, settings) = (s.clip.clone(), s.profile.settings());
@@ -873,13 +957,13 @@ impl Hear {
         match key {
             Key::Escape if recording => self.cancel(),
             Key::Escape if playing => self.stop(),
+            Key::Undo => self.act(|s| s.step_history(false, motion(CHANGE))),
+            Key::Redo => self.act(|s| s.step_history(true, motion(CHANGE))),
             _ if recording || !ready => return false,
             Key::Escape => return false,
             Key::Space => self.act(State::toggle),
             Key::Left => self.act(|s| s.step(-1)),
             Key::Right => self.act(|s| s.step(1)),
-            Key::Undo => self.act(|s| s.step_history(false, motion(CHANGE))),
-            Key::Redo => self.act(|s| s.step_history(true, motion(CHANGE))),
         }
         true
     }
@@ -895,6 +979,7 @@ impl Hear {
             self.render();
         } else {
             self.ui.track(&self.state.borrow());
+            self.list.track(&self.state.borrow());
         }
     }
 
@@ -968,7 +1053,153 @@ impl Hear {
     }
 
     fn render(&self) {
-        self.ui.render(&self.state.borrow());
+        let s = self.state.borrow();
+        self.ui.render(&s);
+        self.list.render(&s);
+    }
+
+    pub fn refresh(&self) {
+        self.render();
+    }
+
+    pub fn open_list(&self, shelves: impl FnOnce() -> Vec<Shelf>) {
+        if self.list.is_open_or_closed_by_this_click() {
+            self.list.close();
+            return;
+        }
+        self.list.prepare(shelves(), &self.state.borrow());
+        self.list.show();
+        let s = self.state.borrow();
+        self.list.reveal(s.profile);
+        self.list.render(&s);
+    }
+
+    pub fn list_closing(&self) {
+        self.list.will_close();
+        self.act(|s| {
+            if s.is_playing() && s.round {
+                s.halt();
+                s.focus = s.furthest();
+            }
+        });
+    }
+
+    fn take(&self, row: &Row, time: Option<Duration>) {
+        let next = Origin {
+            profile: row.profile,
+            base: row.base,
+        };
+        self.act(|s| s.pick(next, time));
+    }
+
+    pub fn pick_row(&self, tag: usize) {
+        if let Some(row) = self.list.row(tag) {
+            self.take(&row, motion(CHANGE));
+        }
+    }
+
+    pub fn step_rows(&self, by: isize) {
+        if let Some(row) = self.list.beside(self.profile(), by) {
+            self.take(&row, None);
+            self.list.reveal(row.profile);
+        }
+    }
+
+    pub fn use_named(&self, id: Option<u32>) {
+        let kind = id.map_or(Kind::Default, Kind::Named);
+        let rows = self.rows();
+        if let Some(row) = rows.iter().find(|row| row.kind == kind) {
+            self.take(row, motion(CHANGE));
+        }
+    }
+
+    pub fn rows(&self) -> Vec<Row> {
+        let s = self.state.borrow();
+        s.library.rows(s.profile, dates::stamp)
+    }
+
+    pub fn title(&self) -> String {
+        let s = self.state.borrow();
+        s.library.title(s.profile, dates::stamp)
+    }
+
+    pub fn is_saved(&self) -> bool {
+        let s = self.state.borrow();
+        s.library.is_saved(s.profile)
+    }
+
+    pub fn play_round(&self) {
+        self.act(|s| {
+            if s.is_playing() {
+                s.halt();
+            } else if s.take.is_some() && !s.is_recording() {
+                s.play_round();
+            }
+        });
+    }
+
+    pub fn name_row(&self, tag: usize) {
+        self.list.show_naming(tag, &self.state.borrow());
+    }
+
+    pub fn stop_naming(&self) {
+        self.list.show_rows(&self.state.borrow());
+    }
+
+    pub fn name_typed(&self) {
+        self.list.show_name(&self.state.borrow().library);
+    }
+
+    pub fn keep_name(&self) {
+        let Some((row, name)) = self.list.named() else {
+            return;
+        };
+        let kept = {
+            let s = &mut *self.state.borrow_mut();
+            match row.kind {
+                Kind::Named(id) => s.library.rename(id, &name),
+                _ => s.library.save(&name, row.profile, s.profile, dates::now()),
+            }
+        };
+        if kept {
+            self.list.rearrange(&self.state.borrow(), Some(row.profile));
+            self.render();
+        }
+    }
+
+    pub fn release_row(&self, tag: usize) {
+        let Some(row) = self.list.row(tag) else {
+            return;
+        };
+        if let Kind::Named(id) = row.kind {
+            self.state.borrow_mut().library.release(id, dates::now());
+            self.list.rearrange(&self.state.borrow(), Some(row.profile));
+            self.render();
+        }
+    }
+
+    pub fn show_shelves(&self, copying: bool) {
+        let s = self.state.borrow();
+        if copying {
+            self.list.show_shelves(&s);
+        } else {
+            self.list.show_rows(&s);
+        }
+    }
+
+    pub fn copy_row(&self, tag: usize) {
+        let Some(row) = self.list.borrowed(tag) else {
+            return;
+        };
+        if !row.profile.sounds_like(self.profile()) {
+            let copied = Row {
+                base: Base::Settings(row.profile),
+                ..row.clone()
+            };
+            self.take(&copied, motion(CHANGE));
+            self.state.borrow_mut().library.borrowed = Some((row.profile, row.suggestion));
+        }
+        self.list.rearrange(&self.state.borrow(), Some(row.profile));
     }
 }
 

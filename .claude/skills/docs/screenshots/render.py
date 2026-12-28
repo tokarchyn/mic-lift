@@ -26,10 +26,10 @@ fn main() {
         let this = App::alloc(mtm).set_ivars(State::default());
         let app: Retained<App> = unsafe { msg_send![super(this), init] };
         let panel = app.ivars().panel.get_or_init(|| Panel::new(&app, None));
+        panel.hear.demo();
         panel.demo_home();
         panel.snapshot("window");
         panel.toggle_configuration();
-        panel.hear.demo();
         panel.snapshot("tune");
     });
 }
@@ -144,7 +144,7 @@ HEAR = r'''impl Hear {
             clip.extend(voice.iter().map(|x| x * level / rms + room()));
             clip.extend((0..44000).map(|_| room()));
         }
-        self.load(Profile::default());
+        self.load(Profile::default(), Library::default());
         self.act(|s| {
             s.live = true;
             s.take = Some(Take::new(&clip, s.profile));
@@ -152,6 +152,8 @@ HEAR = r'''impl Hear {
             s.takes += 1;
             let outcome = auto::tune(&s.clip, s.profile.settings());
             s.use_tuning(outcome, None);
+            s.library.save("Desk", s.profile, s.profile, dates::now());
+            s.tuned_at = None;
         });
     }
 }

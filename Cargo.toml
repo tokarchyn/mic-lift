@@ -11,12 +11,12 @@ objc2 = "0.6"
 crossbeam-utils = "0.8"
 dispatch2 = { version = "0.3", default-features = false }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "std", "block2", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityConstants", "NSCursor", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication", "NSAttributedString",
-    "NSBezierPath", "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont",
+    "std", "block2", "objc2-core-foundation", "NSFontDescriptor", "NSAccessibility", "NSAccessibilityConstants", "NSCursor", "NSAccessibilityProtocols", "NSAlert", "NSAnimation", "NSAnimationContext", "NSAppearance", "NSApplication", "NSAttributedString",
+    "NSBezierPath", "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSControl", "NSEvent", "NSFont",
     "NSGradient", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSImageView", "NSLayoutConstraint", "NSLevelIndicator", "NSLevelIndicatorCell", "NSMenu",
-    "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSPopover", "NSResponder", "NSRunningApplication", "NSScreen", "NSSegmentedCell",
+    "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSPopover", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSSegmentedCell",
     "NSSegmentedControl", "NSSlider", "NSStatusBar", "NSStatusBarButton", "NSStringDrawing",
-    "NSStatusItem", "NSSwitch", "NSText", "NSTextAttachment", "NSTextField", "NSTrackingArea", "NSView", "NSViewController", "NSVisualEffectView", "NSWindow",
+    "NSStatusItem", "NSSwitch", "NSText", "NSTextAttachment", "NSTextField", "NSTextFieldCell", "NSTextView", "NSTrackingArea", "NSView", "NSViewController", "NSVisualEffectView", "NSWindow",
     "NSWorkspace",
 ] }
 objc2-foundation = "0.3"

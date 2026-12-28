@@ -9,6 +9,7 @@ Everything Mic Lift does, switch by switch. To install it, see the
 - [Enhancement](#enhancement)
 - [Source microphone](#source-microphone)
 - [Configure enhancement](#configure-enhancement)
+- [Profiles](#profiles)
 - [Startup and saved state](#startup-and-saved-state)
 - [Updates](#updates)
 - [Mic Lift Enhanced](#mic-lift-enhanced)
@@ -24,7 +25,7 @@ of the menu has four sections:
   first item say which microphones aren’t in the state you chose and why,
   and which one Mic Lift last set back after another app changed it.
 - **Enhancement** and, while enhancement is on, a line that says whether
-  it is live or what stops it, and **Source Microphone**.
+  it is live or what stops it, **Source Microphone** and **Profile**.
 - **Mac Microphone**.
 - **Open at Login**, **Uninstall Mic Lift…**, **Download Mic Lift
   <version>…** while a newer version is out, and **Quit Mic Lift**.
@@ -153,8 +154,13 @@ microphone clears it. Recordings stay in memory and are never saved.
 ### Tune automatically
 
 Click **Tune automatically** to set everything to suit your recording: Smart,
-Max boost, the three lines, Reduce rumble and the limiter. **Undo tuning**
-brings back what you had.
+Max boost, the three lines, Reduce rumble and the limiter. The button shows
+**Tuned** for a moment, and you can click it again after a new recording.
+
+**Undo changes** appears beside it when your settings differ from the
+[profile](#profiles) you started from, whether you or the tuning changed them.
+Click it to go back to that profile. To take back only the last change, press
+**⌘Z**.
 
 Mic Lift aims to bring your quiet words close to the target while noise in
 the pauses rises by no more than about 3 dB. It turns on Reduce rumble only when
@@ -203,8 +209,9 @@ much was added there and why, and highlights the setting that decided it.
   When it is off, a 0 dBFS overload guard remains. If it trims your voice all
   the time, lower the boost or the target.
 
-Click the information icons for an explanation and a listening example.
-**Reset** restores the defaults, and **Undo reset** takes that back.
+Click the information icons for an explanation and a listening example. To
+start over, choose **Default** in the [profile list](#profiles) in the main
+window.
 
 Settings are saved for each source microphone as you change them. Apps hear
 them right away while enhancement is live.
@@ -218,9 +225,58 @@ automatic processing.
 - **Space** plays or stops.
 - **←** and **→** move by 50 ms. With a line’s label selected, the arrow keys
   change it by 1 dB, or by 5 dB with Shift.
-- **⌘Z** and **⇧⌘Z** undo and redo changes to the settings.
+- **⌘Z** and **⇧⌘Z** undo and redo changes to the settings, including a
+  profile you switched to. They work in the main window too.
 - **Escape** stops playback or cancels a recording.
 - **⌘[** goes back.
+
+## Profiles
+
+A profile is a set of enhancement settings with a name. Every source
+microphone has its own profiles.
+
+The button beside the **Enhancement** switch shows the one you are using.
+Click it to open the list, then click a row to use its settings right away.
+The **Profile** menu in the menu bar switches between profiles while
+enhancement is on.
+
+- **Default** has Mic Lift’s own settings and is always there.
+- When you change a setting, the profile stays as it was and the button says,
+  for example, **Desk — Edited**. Settings that don’t come from a profile are
+  called **Custom**, and settings from Tune automatically show when you tuned
+  them.
+- **Save…** beside a row names its settings. Use the name of an existing
+  profile to replace it.
+- **•••** beside a profile renames it or moves it to **Earlier**.
+
+Each row shows its settings. The ones that differ from what you hear now stand
+out. After you record yourself, **Play** at the top loops the recording, so you
+can choose rows and compare them by ear.
+
+### Earlier
+
+Mic Lift remembers settings for you, so you can go back without having saved
+them. When you move on to other settings, the ones you were using appear under
+**Earlier** with the time you left them, how long you used them and the profile
+they came from.
+
+Settings you pass on the way, for less than 10 seconds, are left out, unless
+you leave them by choosing a row or tuning. After a day, Mic Lift keeps those
+you used for at least 10 minutes, the ones it tuned and the ones that were a
+profile, up to 100 for each microphone.
+
+### Copy from another microphone
+
+Click **Copy from another microphone** at the bottom of the list to use a
+profile you made for a different one. Every microphone has its own loudness, so
+expect to adjust the boost and the threshold afterwards. The button is there
+once another microphone has a profile or settings of its own.
+
+### Keys in the list
+
+- **↑** and **↓** move through the rows and use each one.
+- **Space** plays or stops your recording.
+- **Return** or **Escape** closes the list.
 
 ## Startup and saved state
 

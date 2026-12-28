@@ -1,5 +1,5 @@
 use super::*;
-use crate::hear::analysis::Kind;
+use crate::{hear::analysis::Kind, library::Kind as Row};
 
 const ROOM: f32 = 0.0006;
 const VOICE: f32 = 0.03;
@@ -208,7 +208,7 @@ fn original_only_changes_playback_and_any_edit_returns_to_enhanced() {
 }
 
 #[test]
-fn tuning_changes_every_setting_and_one_click_takes_it_back() {
+fn tuning_changes_every_setting_and_one_undo_takes_it_back() {
     let mut s = reviewed();
     let odd = Profile {
         smart: false,
@@ -223,16 +223,14 @@ fn tuning_changes_every_setting_and_one_click_takes_it_back() {
     let tuned = s.profile;
     assert!(tuned.smart && tuned.limiter);
     assert_eq!(tuned.ceiling, -2);
-    assert_eq!(s.before, Some((odd, tuned)));
     assert_eq!(name(&s), "Tuned to your voice");
     assert_eq!(kind(&s, s.focus), Some(Kind::Quiet));
 
-    assert!(s.untune(None));
+    s.step_history(false, None);
     assert_eq!(s.profile, odd);
     assert_ne!(name(&s), "Tuned to your voice");
-    assert!(!s.untune(None));
 
-    s.load(Profile::default());
+    s.load(Profile::default(), Library::default());
     tune_now(&mut s);
     assert_eq!(s.profile, tuned);
     tune_now(&mut s);
@@ -241,12 +239,11 @@ fn tuning_changes_every_setting_and_one_click_takes_it_back() {
 }
 
 #[test]
-fn undo_tuning_goes_away_after_another_change_but_command_z_still_works() {
+fn changes_after_tuning_are_undone_one_by_one() {
     let mut s = reviewed();
     tune_now(&mut s);
     let tuned = s.profile;
     s.change(tuned.with_level(Level::Target, -20.), Grip::Fresh, None);
-    assert_eq!(s.before, None);
     s.step_history(false, None);
     assert_eq!(s.profile, tuned);
     s.step_history(false, None);
@@ -295,20 +292,164 @@ fn a_drag_that_starts_with_a_tiny_move_is_still_one_undo_step() {
     assert_eq!(s.profile.floor, -60);
 }
 
+fn threshold(value: f64) -> Profile {
+    Profile::default().with_level(Level::Threshold, value)
+}
+
+fn pick(s: &mut State, kind: Row) {
+    let rows = s.library.rows(s.profile, dates::stamp);
+    let row = rows.iter().find(|row| row.kind == kind).unwrap();
+    let next = Origin {
+        profile: row.profile,
+        base: row.base,
+    };
+    s.pick(next, None);
+}
+
+fn title(s: &State) -> String {
+    s.library.title(s.profile, dates::stamp)
+}
+
+fn on_desk() -> State {
+    let mut s = State::default();
+    s.change(threshold(-60.), Grip::Fresh, None);
+    s.library.save("Desk", s.profile, s.profile, dates::now());
+    s
+}
+
+fn wait(s: &mut State, seconds: u64) {
+    s.since = Instant::now().checked_sub(Duration::from_secs(seconds));
+}
+
 #[test]
-fn reset_can_be_taken_back_until_something_else_changes() {
+fn undo_and_redo_work_without_a_recording_and_cover_picks() {
+    let mut s = on_desk();
+    s.change(threshold(-61.), Grip::Fresh, None);
+    assert_eq!(title(&s), "Desk — Edited");
+    pick(&mut s, Row::Default);
+    assert_eq!(title(&s), "Default");
+    s.step_history(false, None);
+    assert_eq!(
+        (s.profile, title(&s)),
+        (threshold(-61.), "Desk — Edited".into())
+    );
+    s.step_history(false, None);
+    assert_eq!(title(&s), "Desk");
+    s.step_history(true, None);
+    assert_eq!(title(&s), "Desk — Edited");
+    s.step_history(true, None);
+    assert_eq!(title(&s), "Default");
+}
+
+#[test]
+fn choosing_what_you_already_hear_is_not_an_undo_step() {
+    let mut s = on_desk();
+    let steps = s.history.past.len();
+    pick(&mut s, Row::Named(1));
+    assert_eq!(s.history.past.len(), steps);
+}
+
+#[test]
+fn a_drag_leaves_only_where_it_started_and_only_if_you_stayed_there() {
+    let mut s = on_desk();
+    s.change(threshold(-61.), Grip::Fresh, None);
+    for value in [-62., -63., -64.] {
+        s.change(threshold(value), Grip::Same, None);
+    }
+    assert!(s.library.earlier.is_empty());
+    wait(&mut s, 11);
+    s.change(threshold(-50.), Grip::Fresh, None);
+    s.change(threshold(-49.), Grip::Same, None);
+    let left: Vec<_> = s
+        .library
+        .earlier
+        .iter()
+        .map(|entry| entry.profile)
+        .collect();
+    assert_eq!(left, [threshold(-64.)]);
+}
+
+#[test]
+fn picking_and_tuning_keep_what_you_had_even_after_a_moment() {
     let mut s = reviewed();
-    s.reset(None);
-    assert_eq!((s.profile, s.kept), (Profile::default(), None));
-    let mine = s.profile.with_level(Level::Threshold, -61.);
-    s.change(mine, Grip::Fresh, None);
-    s.reset(None);
-    assert_eq!(s.kept, Some(mine));
-    s.reset(None);
-    assert_eq!((s.profile, s.kept), (mine, None));
-    s.reset(None);
-    s.change(mine.with_level(Level::Target, -20.), Grip::Fresh, None);
-    assert_eq!(s.kept, None);
+    s.change(threshold(-61.), Grip::Fresh, None);
+    tune_now(&mut s);
+    assert!(title(&s).starts_with("Tuned today, "));
+    assert_eq!(s.library.earlier[0].profile, threshold(-61.));
+    let tuned = s.profile;
+    pick(&mut s, Row::Default);
+    assert_eq!(s.library.earlier[0].profile, tuned);
+    assert!(s.library.earlier[0].tuned.is_some());
+    assert_eq!(s.library.earlier.len(), 2);
+}
+
+#[test]
+fn undo_changes_goes_back_to_the_profile_even_after_tuning() {
+    let mut s = reviewed();
+    s.change(threshold(-60.), Grip::Fresh, None);
+    s.library.save("Desk", s.profile, s.profile, dates::now());
+    s.undo_changes(None);
+    assert_eq!(title(&s), "Desk");
+    s.change(threshold(-61.), Grip::Fresh, None);
+    tune_now(&mut s);
+    let tuned = s.profile;
+    assert_eq!(s.library.way_back(tuned), "Go back to Desk");
+    s.undo_changes(None);
+    assert_eq!((title(&s), s.profile), ("Desk".into(), threshold(-60.)));
+    assert_eq!(s.library.before_changes(s.profile), None);
+    assert_eq!(s.library.earlier[0].profile, tuned);
+    s.step_history(false, None);
+    assert_eq!(s.profile, tuned);
+}
+
+#[test]
+fn the_button_cheers_only_for_tuning_that_worked_and_stops_when_you_move_on() {
+    let mut s = reviewed();
+    tune_now(&mut s);
+    assert!(s.tuned_at.is_some());
+    tune_now(&mut s);
+    assert_eq!(name(&s), "Already tuned");
+    assert!(s.tuned_at.is_some());
+    s.change(threshold(-61.), Grip::Fresh, None);
+    assert!(s.tuned_at.is_none());
+    s.use_tuning(Outcome::Silent, None);
+    assert!(s.tuned_at.is_none());
+}
+
+#[test]
+fn closing_the_window_keeps_profiles_and_undo() {
+    let mut s = on_desk();
+    s.change(threshold(-61.), Grip::Fresh, None);
+    s.forget();
+    assert_eq!(title(&s), "Desk — Edited");
+    s.step_history(false, None);
+    assert_eq!(title(&s), "Desk");
+}
+
+#[test]
+fn time_away_from_a_microphone_is_not_time_used() {
+    let mut s = on_desk();
+    s.change(threshold(-61.), Grip::Fresh, None);
+    wait(&mut s, 7);
+    s.bank();
+    assert_eq!(s.library.used, 7);
+    let library = s.library.clone();
+    s.load(threshold(-61.), library);
+    wait(&mut s, 4);
+    s.change(threshold(-62.), Grip::Fresh, None);
+    assert_eq!(s.library.earlier[0].used, 11);
+}
+
+#[test]
+fn comparing_from_the_list_loops_the_whole_recording() {
+    let mut s = reviewed();
+    assert_eq!(s.lap(), None);
+    s.round = true;
+    assert_eq!(s.lap(), Some(0..s.clip.len()));
+    s.looped = s.furthest();
+    assert_ne!(s.lap(), Some(0..s.clip.len()));
+    s.halt();
+    assert!(!s.round);
 }
 
 #[test]
@@ -381,7 +522,7 @@ fn a_take_without_a_voice_still_shows_a_reading() {
     assert_eq!(name(&s), "Left alone");
     tune_now(&mut s);
     assert_eq!(name(&s), "No voice found");
-    assert_eq!((s.profile, s.before), (Profile::default(), None));
+    assert_eq!((s.profile, s.tuned_at), (Profile::default(), None));
 }
 
 #[test]

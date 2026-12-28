@@ -1,5 +1,6 @@
 mod audio;
 mod canvas;
+mod dates;
 mod devices;
 mod driver;
 mod dsp;
@@ -7,12 +8,14 @@ mod hear;
 mod help;
 mod icon;
 mod install;
+mod library;
 mod mute;
 mod page;
 mod panel;
 mod plate;
 mod profile;
 mod shortcut;
+mod store;
 mod stream;
 mod tray;
 mod uninstall;
@@ -38,6 +41,7 @@ use objc2_foundation::{
     NSRunLoopCommonModes, NSString, NSTimer, NSUserDefaults, ns_string,
 };
 use panel::Panel;
+use plate::Plate;
 use shortcut::{Shortcut, Typed};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -117,6 +121,7 @@ define_class!(
         fn terminating(&self, _: &NSNotification) {
             self.ivars().pipe.take();
             self.ivars().monitor.take();
+            self.panel().put_away();
             self.return_to_source();
             mute::release();
             if self.ivars().uninstalled.get() {
@@ -146,6 +151,7 @@ define_class!(
 
         #[unsafe(method(windowDidMiniaturize:))]
         fn window_miniaturized(&self, _: &NSNotification) {
+            self.panel().hear.list.close();
             self.panel().hear.stop();
             self.sync_ticker();
         }
@@ -156,10 +162,43 @@ define_class!(
         fn menu_update(&self, _: &NSMenu) {
             if let Some(tray) = self.ivars().tray.get() {
                 tray.refresh_preferences();
+                let hear = &self.panel().hear;
+                tray.show_profiles(self, &hear.title(), hear.is_saved(), &hear.rows());
                 self.show_switch();
             }
         }
     }
+
+    unsafe impl NSPopoverDelegate for App {
+        #[unsafe(method(popoverWillClose:))]
+        fn profiles_closing(&self, _: &NSNotification) {
+            self.panel().hear.list_closing();
+            self.sync_ticker();
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for App {
+        #[unsafe(method(controlTextDidChange:))]
+        fn name_typed(&self, _: &NSNotification) {
+            self.panel().hear.name_typed();
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn name_command(&self, _: &NSControl, _: &NSTextView, command: Sel) -> bool {
+            if command == sel!(insertNewline:) {
+                self.panel().hear.keep_name();
+                self.keep_changes();
+                true
+            } else if command == sel!(cancelOperation:) {
+                self.panel().hear.stop_naming();
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for App {}
 
     impl App {
         #[unsafe(method(show:))]
@@ -237,12 +276,84 @@ define_class!(
             }
         }
 
-        #[unsafe(method(reset:))]
-        fn reset(&self, _: &AnyObject) {
-            if !self.is_second_click() {
-                self.panel().hear.reset();
-                self.keep_changes();
-            }
+        #[unsafe(method(profile:))]
+        fn profile(&self, item: &NSMenuItem) {
+            let id = item.tag() as u32;
+            self.panel()
+                .hear
+                .use_named((id != tray::DEFAULT_PROFILE).then_some(id));
+            self.keep_changes();
+        }
+
+        #[unsafe(method(openProfiles:))]
+        fn open_profiles(&self, _: &AnyObject) {
+            self.panel().open_profiles();
+        }
+
+        #[unsafe(method(undoChanges:))]
+        fn undo_changes(&self, _: &AnyObject) {
+            self.panel().hear.undo_changes();
+            self.keep_changes();
+        }
+
+        #[unsafe(method(pickProfile:))]
+        fn pick_profile(&self, choice: &NSButton) {
+            self.panel().hear.pick_row(choice.tag() as usize);
+            self.keep_changes();
+        }
+
+        #[unsafe(method(playProfiles:))]
+        fn play_profiles(&self, _: &AnyObject) {
+            self.panel().hear.play_round();
+            self.sync_ticker();
+        }
+
+        #[unsafe(method(nameProfile:))]
+        fn name_profile(&self, button: &NSButton) {
+            self.panel().hear.name_row(button.tag() as usize);
+        }
+
+        #[unsafe(method(stopNaming:))]
+        fn stop_naming(&self, _: &AnyObject) {
+            self.panel().hear.stop_naming();
+        }
+
+        #[unsafe(method(keepProfile:))]
+        fn keep_profile(&self, _: &AnyObject) {
+            self.panel().hear.keep_name();
+            self.keep_changes();
+        }
+
+        #[unsafe(method(manageProfile:))]
+        fn manage_profile(&self, button: &Plate) {
+            self.panel().hear.list.show_menu(button);
+        }
+
+        #[unsafe(method(renameProfile:))]
+        fn rename_profile(&self, item: &NSMenuItem) {
+            self.panel().hear.name_row(item.tag() as usize);
+        }
+
+        #[unsafe(method(releaseProfile:))]
+        fn release_profile(&self, item: &NSMenuItem) {
+            self.panel().hear.release_row(item.tag() as usize);
+            self.keep_changes();
+        }
+
+        #[unsafe(method(copyProfiles:))]
+        fn copy_profiles(&self, _: &AnyObject) {
+            self.panel().hear.show_shelves(true);
+        }
+
+        #[unsafe(method(leaveCopying:))]
+        fn leave_copying(&self, _: &AnyObject) {
+            self.panel().hear.show_shelves(false);
+        }
+
+        #[unsafe(method(copyProfile:))]
+        fn copy_profile(&self, choice: &NSButton) {
+            self.panel().hear.copy_row(choice.tag() as usize);
+            self.keep_changes();
         }
 
         #[unsafe(method(settingHelp:))]
@@ -862,7 +973,7 @@ impl App {
             if app.ivars().recording.get() {
                 app.typed(unsafe { event.as_ref() });
                 ptr::null_mut()
-            } else if app.use_configuration_key(unsafe { event.as_ref() }) {
+            } else if app.use_key(unsafe { event.as_ref() }) {
                 ptr::null_mut()
             } else {
                 event.as_ptr()
@@ -976,10 +1087,31 @@ impl App {
         self.sync_ticker();
     }
 
-    fn use_configuration_key(&self, event: &NSEvent) -> bool {
-        if !self.panel().takes_keys(event) {
-            return false;
+    fn use_list_key(&self, event: &NSEvent, step: Option<Key>) -> bool {
+        let hear = &self.panel().hear;
+        let command = event
+            .modifierFlags()
+            .contains(NSEventModifierFlags::Command);
+        match (step, event.keyCode()) {
+            _ if hear.list.is_naming() => return false,
+            (Some(step), _) => {
+                hear.key(step);
+            }
+            _ if command => return false,
+            (_, 53) => hear.list.close(),
+            (_, 36 | 49 | 76) if hear.list.has_focused_button() => return false,
+            (_, 36 | 76) => hear.list.close(),
+            (_, 49) if event.isARepeat() => {}
+            (_, 49) => hear.play_round(),
+            (_, 125) => hear.step_rows(1),
+            (_, 126) => hear.step_rows(-1),
+            _ => return false,
         }
+        self.keep_changes();
+        true
+    }
+
+    fn use_key(&self, event: &NSEvent) -> bool {
         let flags = event.modifierFlags();
         let command = flags.contains(NSEventModifierFlags::Command);
         let shift = flags.contains(NSEventModifierFlags::Shift);
@@ -987,9 +1119,26 @@ impl App {
             .characters()
             .map(|keys| keys.to_string().to_lowercase())
             .unwrap_or_default();
+        let step = match typed.as_str() {
+            "z" if command && shift => Some(Key::Redo),
+            "z" if command => Some(Key::Undo),
+            _ => None,
+        };
+        if self.panel().hear.list.is_open() {
+            return self.use_list_key(event, step);
+        }
+        if !self.panel().takes_keys(event) {
+            return false;
+        }
+        if let Some(step) = step {
+            self.panel().hear.key(step);
+            self.keep_changes();
+            return true;
+        }
+        if !self.panel().is_configuring() {
+            return false;
+        }
         let key = match (typed.as_str(), event.keyCode()) {
-            ("z", _) if command && shift => Key::Redo,
-            ("z", _) if command => Key::Undo,
             ("[", _) if command => {
                 self.toggle_page();
                 return true;
@@ -1111,6 +1260,29 @@ impl App {
     }
 }
 
+fn editing_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Edit"));
+    for (title, action, key) in [
+        ("Undo", sel!(undo:), "z"),
+        ("Redo", sel!(redo:), "Z"),
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+    ] {
+        unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        };
+    }
+    let item = NSMenuItem::new(mtm);
+    item.setSubmenu(Some(&menu));
+    item
+}
+
 fn main() {
     autoreleasepool(|_| {
         if std::env::args_os()
@@ -1163,6 +1335,7 @@ fn main() {
         }
         item.setSubmenu(Some(&menu));
         bar.addItem(&item);
+        bar.addItem(&editing_menu(mtm));
         app.setMainMenu(Some(&bar));
         let this = App::alloc(mtm).set_ivars(State::default());
         let delegate: Retained<App> = unsafe { msg_send![super(this), init] };

@@ -61,6 +61,17 @@ impl Waveform {
         }
     }
 
+    pub fn mark_played(&self, share: f64) {
+        let trace = self.ivars();
+        let count = trace.heights.borrow().len();
+        let played = (share.clamp(0., 1.) * count as f64).round() as usize;
+        let flags: Vec<bool> = (0..count).map(|i| i < played).collect();
+        if *trace.enhanced.borrow() != flags {
+            trace.enhanced.replace(flags);
+            self.setNeedsDisplay(true);
+        }
+    }
+
     // Home reads one peak per meter tick. Keep only the visible history,
     // without copying audio samples or doing work in the audio callback.
     pub fn push_peak(&self, db: f32, enhanced: bool) {

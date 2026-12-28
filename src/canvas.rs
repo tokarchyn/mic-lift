@@ -52,8 +52,16 @@ pub struct Text {
 
 impl Text {
     pub fn new(text: &str, font: &NSFont, color: &NSColor) -> Self {
+        Self::cut(text, font, color, NSLineBreakMode::ByTruncatingTail)
+    }
+
+    pub fn cut_in_the_middle(text: &str, font: &NSFont, color: &NSColor) -> Self {
+        Self::cut(text, font, color, NSLineBreakMode::ByTruncatingMiddle)
+    }
+
+    fn cut(text: &str, font: &NSFont, color: &NSColor, breaks: NSLineBreakMode) -> Self {
         let style = NSMutableParagraphStyle::new();
-        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        style.setLineBreakMode(breaks);
         let attributes: Retained<NSDictionary<NSString, AnyObject>> = unsafe {
             NSDictionary::from_slices(
                 &[

@@ -62,7 +62,7 @@
     <td width="50%" valign="top">
       <img src="docs/images/tune.png" width="100%" alt="A recording shown as a graph of grey bars with the boost in blue, split into normal, quiet and loud parts">
       <h3>Tune it to your voice</h3>
-      Record yourself talking normally, quietly and loud, and see what Mic Lift does to each. <b>Tune automatically</b> fits every setting to your recording, or adjust them yourself while you listen. Mic Lift saves the result for that microphone.
+      Record yourself talking normally, quietly and loud, and see what Mic Lift does to each. <b>Tune automatically</b> fits every setting to your recording, or adjust them yourself while you listen. Name the settings you like as profiles. Every microphone has its own.
     </td>
   </tr>
 </table>
