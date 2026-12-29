@@ -71,9 +71,9 @@ python3 .claude/skills/docs/check_links.py
 
 ## Screenshots
 
-They live in `docs/images` as 2x PNGs: `window.png`, `mute.png`, `microphones.png`, `enhancement.png` and `tune.png`.
+They live in `docs/images` as 2x PNGs: `window.png`, `mute.png`, `microphones.png`, `enhancement.png`, `tune.png` and `profiles.png`. The README uses the first five. The guide shows `profiles.png` under **Profiles**.
 
-**The window, the Enhancement card and Configure enhancement** come from the app’s own views, drawn offscreen with demo devices. This needs no permission and never touches audio or the installed app:
+**The window, the Enhancement card, Configure enhancement and the profile list** come from the app’s own views, drawn offscreen with demo devices. This needs no permission and never touches audio or the installed app:
 
 ```sh
 python3 .claude/skills/docs/screenshots/render.py <scratch folder> docs/images

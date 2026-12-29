@@ -34,7 +34,7 @@
 
 - 🔒 **Private.** Your voice never leaves the Mac. No account, no tracking.
   The only time Mic Lift goes online is to check GitHub for a new version.
-- 🪶 **Tiny and native.** A 1.6 MB Mac app written in Rust. No Electron,
+- 🪶 **Tiny and native.** A 1.8 MB Mac app written in Rust. No Electron,
   no web view.
 - 💙 **Free and open source.** GPL-3.0. No trial, no subscription.
 

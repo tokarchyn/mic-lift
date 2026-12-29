@@ -31,6 +31,7 @@ fn main() {
         panel.snapshot("window");
         panel.toggle_configuration();
         panel.snapshot("tune");
+        panel.hear.demo_profiles();
     });
 }
 
@@ -98,6 +99,11 @@ PANEL = r'''impl Panel {
 
     pub fn snapshot(&self, name: &str) {
         let view = unsafe { self.window.contentView().unwrap().superview().unwrap() };
+        snapshot_view(&view, name);
+    }
+}
+
+pub fn snapshot_view(view: &NSView, name: &str) {
         view.layoutSubtreeIfNeeded();
         let bounds = view.bounds();
         unsafe {
@@ -115,12 +121,11 @@ PANEL = r'''impl Panel {
                 bytesPerRow: 0isize,
                 bitsPerPixel: 0isize];
             let _: () = objc2::msg_send![&*rep, setSize: bounds.size];
-            let _: () = objc2::msg_send![&*view, cacheDisplayInRect: bounds, toBitmapImageRep: &*rep];
+            let _: () = objc2::msg_send![view, cacheDisplayInRect: bounds, toBitmapImageRep: &*rep];
             let data: Retained<objc2_foundation::NSData> = objc2::msg_send![&*rep, TIFFRepresentation];
             let folder = std::env::var("RENDER_OUT").unwrap();
             std::fs::write(format!("{folder}/{name}.tiff"), data.to_vec()).unwrap();
         }
-    }
 }
 
 #[cfg(test)]
@@ -156,10 +161,73 @@ HEAR = r'''impl Hear {
             s.tuned_at = None;
         });
     }
+
+    pub fn demo_profiles(&self) {
+        use crate::library::{Base, Earlier, Kind, Named, Row, Story};
+        const MINUTE: i64 = 60;
+        const HOUR: i64 = 60 * MINUTE;
+        const DAY: i64 = 24 * HOUR;
+        let now = dates::now();
+        let desk = self.state.borrow().profile;
+        let couch = Profile { boost_tenths: 260, floor: -52, goal: -16, low_cut: true, ..desk };
+        let fixed = Profile { boost_tenths: 96, ..Profile::default().with_mode(false) };
+        let earlier = |profile, ago: i64, used: i64, tuned: bool, story| Earlier {
+            profile,
+            left: now - ago,
+            used: used as u64,
+            tuned: tuned.then_some(now - ago - used),
+            story,
+        };
+        self.act(|s| {
+            s.library.microphone = "Wireless GO RX".into();
+            s.library.named.push(Named { id: 9, name: "Couch".into(), profile: couch });
+            s.library.earlier = vec![
+                earlier(Profile { floor: -62, ..desk }, 97 * MINUTE, 3 * HOUR, false, Story::From("Desk".into())),
+                earlier(fixed, 27 * HOUR + 12 * MINUTE, 40 * MINUTE, false, Story::Used),
+                earlier(Profile { boost_tenths: 280, floor: -57, goal: -16, ..desk }, 5 * DAY + 6 * HOUR - 21 * MINUTE, 3 * DAY, true, Story::Used),
+            ];
+        });
+        let row = Row {
+            kind: Kind::Now,
+            title: "Desk".into(),
+            detail: String::new(),
+            profile: desk,
+            base: Base::Settings(desk),
+            suggestion: String::new(),
+        };
+        let s = self.state.borrow();
+        self.list.prepare(vec![Shelf { microphone: "Shure MVX2U".into(), rows: vec![row] }], &s);
+        self.list.render(&s);
+        self.list.snapshot("profiles");
+    }
 }
 
 #[cfg(test)]
 mod tests;'''
+
+LIST = r'''
+impl List {
+    pub fn snapshot(&self, name: &str) {
+        let bounds = NSRect::new(NSPoint::new(0., 0.), self.page.frame().size);
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(self.app.mtm()),
+                bounds,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        let back = Board::new(self.app.mtm(), bounds);
+        back.surface(bounds, &ink(0x2c2c30), 0.);
+        window.setContentView(Some(&back));
+        back.addSubview(&self.page);
+        crate::panel::snapshot_view(&back, name);
+        std::mem::forget(window);
+    }
+}
+'''
 
 
 def speak(folder):
@@ -199,6 +267,9 @@ def patch(app):
     replace_once(panel, "    pub fn is_watched(&self) -> bool {\n        self.window", "    pub fn is_watched(&self) -> bool {\n        true || self.window")
     replace_once(panel, "#[cfg(test)]\nmod tests {", PANEL)
     replace_once(app / "src/hear.rs", "#[cfg(test)]\nmod tests;", HEAR)
+    profiles = app / "src/hear/list.rs"
+    replace_once(profiles, "        self.open.get()\n", "        true\n")
+    profiles.write_text(profiles.read_text() + LIST)
 
 
 def window(source, out):
@@ -255,9 +326,10 @@ def main():
     home = Image.open(raw / "window.tiff")
     window(home, out / "window.png")
     window(Image.open(raw / "tune.tiff"), out / "tune.png")
+    window(Image.open(raw / "profiles.tiff"), out / "profiles.png")
     x0, y0, x1, y1 = enhancement_card(home)
     rounded(home.crop((x0 - 12, y0 - 12, x1 + 13, y1 + 13)), 30).save(out / "enhancement.png", optimize=True)
-    for name in ["window", "enhancement", "tune"]:
+    for name in ["window", "enhancement", "tune", "profiles"]:
         size = Image.open(out / f"{name}.png").size
         print(f"{out / name}.png: {size[0]}x{size[1]}")
 

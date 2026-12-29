@@ -97,6 +97,18 @@ elsewhere.
 ## Enhancement
 
 Use **Enhancement** in the window or menu bar to turn voice processing on or off.
+Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
+source microphone into it. Turning it off, or quitting Mic Lift, switches
+the Mac microphone back to the source microphone, because Mic Lift Enhanced
+is silent without Mic Lift. Muting and unmuting never switch microphones.
+Audio stays on the Mac.
+
+If Mic Lift Enhanced isn’t installed, turning enhancement on opens a page
+that offers to install it first. **Cancel** goes back without installing.
+If the installer closes before Mic Lift Enhanced is ready, the page says
+so and offers **Try Again**. If Mic Lift Enhanced goes missing while
+enhancement is on, Mic Lift turns enhancement off.
+
 The top of the window shows your voice whenever microphones aren’t muted.
 Grey bars follow the Mac microphone, which is what apps hear, with its name
 under them. While enhancement is live, blue bars show your enhanced voice,
@@ -104,16 +116,6 @@ with **Input RMS**, **Boost** and **Reduction** underneath. Mic Lift listens
 for this only while the window is on screen, and asks for microphone access
 the first time it needs it. Compare the **Source microphone**
 and **Enhanced output** meters to see how much the levels change.
-If Mic Lift Enhanced isn’t installed, turning enhancement on opens a page
-that offers to install it first. **Cancel** goes back without installing.
-If the installer closes before Mic Lift Enhanced is ready, the page says
-so and offers **Try Again**. If Mic Lift Enhanced goes missing while
-enhancement is on, Mic Lift turns enhancement off.
-Turning it on makes **Mic Lift Enhanced** the Mac microphone and boosts the
-source microphone into it. Turning it off, or quitting Mic Lift, switches
-the Mac microphone back to the source microphone, because Mic Lift Enhanced
-is silent without Mic Lift. Muting and unmuting never switch microphones.
-Audio stays on the Mac.
 
 If another microphone becomes the Mac microphone while enhancement is live,
 a warning appears under **Mac microphone** in the window and beside
@@ -249,6 +251,10 @@ The button beside the **Enhancement** switch shows the one you are using.
 Click it to open the list, then click a row to use its settings right away.
 The **Profile** menu in the menu bar switches between profiles while
 enhancement is on.
+
+<p align="center">
+  <img src="images/profiles.png" width="594" alt="The profile list for the Wireless GO RX, with Desk selected, Couch and Default below it, three earlier settings with their dates, and the values of each">
+</p>
 
 - **Default** has Mic Lift’s own settings and is always there.
 - When you change a setting, the profile stays as it was and the button says,
